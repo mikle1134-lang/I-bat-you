@@ -1,0 +1,11 @@
+# SwiftPM & Xcode build outputs
+.build/
+build/
+DerivedData/
+*.xcodeproj
+.swiftpm/
+
+# macOS metadata
+.DS_Store
+*.swp
+*~

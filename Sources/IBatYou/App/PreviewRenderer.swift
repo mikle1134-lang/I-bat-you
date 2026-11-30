@@ -1,0 +1,234 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+/// Renders live SwiftUI screens of IBatYou! to crisp Retina PNG files via an offscreen AppKit
+/// `NSHostingView` + `NSWindow`, ensuring native controls (`ScrollView`, `Picker`, `Button`,
+/// `TextField`, and `Swift Charts`) render pixel-for-pixel identically to the running app.
+@MainActor
+enum PreviewRenderer {
+    static func renderAll(to outputDirectory: String) throws {
+        // Initialize NSApplication in accessory/prohibited mode so AppKit & CoreGraphics render cleanly.
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let dirURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+
+        let vm = MonitorViewModel(demoMode: true)
+        vm.overviewRange = .last30Minutes
+        vm.appInspectorRange = .last24Hours
+
+        // 1. Menu bar popover rendered through the exact GlassPopoverHostView AppKit container
+        // on a light wallpaper backdrop (matching Light Mode!) to verify 4 corners & bottom clearance.
+        try renderPopoverHostPreview(
+            vm: vm,
+            to: dirURL.appendingPathComponent("1_menubar_popover.png")
+        )
+
+        // 2. Dashboard Overview (Power W & Temp °C charts) — rendered in Light Mode at min-width 940
+        try renderView(
+            DashboardView(vm: vm, initialSection: .overview, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 760),
+            to: dirURL.appendingPathComponent("2_dashboard_overview.png"),
+            lightMode: true
+        )
+
+        // 3. App Energy Inspector — rendered at EXACT minimum window size (940 x 640) in Light Mode to verify zero clipping!
+        try renderView(
+            DashboardView(vm: vm, initialSection: .apps, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 640),
+            to: dirURL.appendingPathComponent("3_app_inspector.png"),
+            lightMode: true
+        )
+
+        // 4. Battery Health & Settings
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 640),
+            to: dirURL.appendingPathComponent("4_health_settings.png"),
+            lightMode: true
+        )
+
+        // 5. Multi-Day App A/B Comparison — rendered at minimum width 940 in Light Mode to verify zero horizontal clipping!
+        try renderView(
+            DashboardView(vm: vm, initialSection: .compare, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 1060),
+            to: dirURL.appendingPathComponent("5_app_comparison.png"),
+            lightMode: true
+        )
+
+        // 6. Large Easy-to-Click Calendar Date Range Picker Popover
+        try renderView(
+            EasyDateRangePopoverView(
+                title: "Google Chrome 측정 구간",
+                startDate: .constant(vm.compareStartA),
+                endDate: .constant(vm.compareEndA),
+                accent: AppTheme.accent,
+                language: vm.language,
+                onApply: {}
+            )
+            .background(Color(nsColor: .windowBackgroundColor)),
+            size: CGSize(width: 396, height: 432),
+            to: dirURL.appendingPathComponent("6_date_picker_popover.png"),
+            lightMode: true
+        )
+
+        // 7. English mode verification & English README screenshots
+        vm.language = .english
+        try renderPopoverHostPreview(
+            vm: vm,
+            to: dirURL.appendingPathComponent("1_menubar_popover_en.png")
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .overview, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 760),
+            to: dirURL.appendingPathComponent("2_dashboard_overview_en.png"),
+            lightMode: true
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .apps, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 640),
+            to: dirURL.appendingPathComponent("3_app_inspector_en.png"),
+            lightMode: true
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 640),
+            to: dirURL.appendingPathComponent("4_health_settings_en.png"),
+            lightMode: true
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .compare, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 1060),
+            to: dirURL.appendingPathComponent("5_app_comparison_en.png"),
+            lightMode: true
+        )
+    }
+
+    private static func renderPopoverHostPreview(vm: MonitorViewModel, to url: URL) throws {
+        let host = GlassPopoverHostView(rootView: MenuBarPopoverView(vm: vm, isPreview: true), blendingMode: .withinWindow)
+        host.appearance = NSAppearance(named: .aqua)
+        let hostSize = host.updateLayoutForFittingSize()
+
+        let backdrop = NSHostingView(
+            rootView: ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.90, green: 0.92, blue: 0.95),
+                        Color(red: 0.78, green: 0.83, blue: 0.90),
+                        Color(red: 0.88, green: 0.86, blue: 0.84)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle()
+                    .fill(Color.orange.opacity(0.28))
+                    .frame(width: 220, height: 220)
+                    .blur(radius: 40)
+                    .offset(x: -90, y: -130)
+                Circle()
+                    .fill(Color.blue.opacity(0.28))
+                    .frame(width: 240, height: 240)
+                    .blur(radius: 45)
+                    .offset(x: 110, y: 150)
+            }
+            .frame(width: hostSize.width, height: hostSize.height)
+        )
+        backdrop.frame = NSRect(origin: .zero, size: hostSize)
+
+        let canvas = NSView(frame: NSRect(origin: .zero, size: hostSize))
+        canvas.wantsLayer = true
+        canvas.addSubview(backdrop)
+        canvas.addSubview(host)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: hostSize),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = canvas
+        window.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        _ = host.updateLayoutForFittingSize()
+        canvas.layoutSubtreeIfNeeded()
+
+        let scale: CGFloat = 2.0
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(hostSize.width * scale),
+            pixelsHigh: Int(hostSize.height * scale),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "PreviewRenderer", code: 1, userInfo: nil)
+        }
+        rep.size = hostSize
+        canvas.cacheDisplay(in: canvas.bounds, to: rep)
+
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "PreviewRenderer", code: 2, userInfo: nil)
+        }
+        try png.write(to: url)
+    }
+
+    private static func renderView<V: View>(_ view: V, size: CGSize, to url: URL, lightMode: Bool = false) throws {
+        let rootView = view
+            .frame(width: size.width, height: size.height)
+            .environment(\.colorScheme, lightMode ? .light : .dark)
+
+        let hostingView = NSHostingView(rootView: rootView)
+        hostingView.frame = NSRect(origin: .zero, size: size)
+        hostingView.appearance = NSAppearance(named: lightMode ? .aqua : .darkAqua)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: lightMode ? .aqua : .darkAqua)
+        window.backgroundColor = .windowBackgroundColor
+        window.contentView = hostingView
+        window.layoutIfNeeded()
+        hostingView.layoutSubtreeIfNeeded()
+
+        // Allow one short RunLoop turn so Swift Charts & ScrollViews complete layout
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        hostingView.layoutSubtreeIfNeeded()
+
+        let scale: CGFloat = 2.0
+        let pxW = Int(size.width * scale)
+        let pxH = Int(size.height * scale)
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "PreviewRenderer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate bitmap"])
+        }
+        rep.size = size
+
+        hostingView.cacheDisplay(in: hostingView.bounds, to: rep)
+
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "PreviewRenderer", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode PNG"])
+        }
+        try png.write(to: url)
+    }
+}

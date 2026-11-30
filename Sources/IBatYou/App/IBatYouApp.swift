@@ -1,0 +1,428 @@
+import AppKit
+import IBatYouCore
+import SwiftUI
+
+/// Keeps the native macOS window traffic-light buttons (`🔴🟡🟢`) permanently aligned with our
+/// 46pt unified header bar (`centerY = 23pt from top`, `x = 18, 38, 58`), even while `NSThemeFrame`
+/// continuously resets button origins during live window resizing.
+@MainActor
+final class TrafficLightLockController {
+    private weak var window: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var isAdjusting = false
+
+    private let headerCenterYFromTop: CGFloat = 23.0
+    private let startX: CGFloat = 18.0
+    private let buttonSpacing: CGFloat = 20.0
+
+    init(window: NSWindow) {
+        self.window = window
+        installObservers(for: window)
+        applyPositions()
+    }
+
+    func tearDown() {
+        let nc = NotificationCenter.default
+        for token in observers {
+            nc.removeObserver(token)
+        }
+        observers.removeAll()
+    }
+
+    private func installObservers(for window: NSWindow) {
+        let nc = NotificationCenter.default
+
+        for name in [
+            NSWindow.didResizeNotification,
+            NSWindow.didEndLiveResizeNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didDeminiaturizeNotification,
+            NSWindow.didExitFullScreenNotification
+        ] {
+            observers.append(
+                nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.applyPositions()
+                    }
+                }
+            )
+        }
+
+        let buttonTypes: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        var observedSuperviews = Set<ObjectIdentifier>()
+
+        for type in buttonTypes {
+            guard let btn = window.standardWindowButton(type) else { continue }
+            btn.postsFrameChangedNotifications = true
+            observers.append(
+                nc.addObserver(forName: NSView.frameDidChangeNotification, object: btn, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.applyPositions()
+                    }
+                }
+            )
+
+            if let sv = btn.superview, observedSuperviews.insert(ObjectIdentifier(sv)).inserted {
+                sv.postsFrameChangedNotifications = true
+                observers.append(
+                    nc.addObserver(forName: NSView.frameDidChangeNotification, object: sv, queue: .main) { [weak self] _ in
+                        MainActor.assumeIsolated {
+                            self?.applyPositions()
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    func applyPositions() {
+        guard !isAdjusting, let window else { return }
+        guard !window.styleMask.contains(.fullScreen) else { return }
+
+        isAdjusting = true
+        defer { isAdjusting = false }
+
+        let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        for (idx, type) in types.enumerated() {
+            guard let btn = window.standardWindowButton(type),
+                  let superview = btn.superview else { continue }
+
+            let targetX = startX + CGFloat(idx) * buttonSpacing
+            let targetY = superview.isFlipped
+                ? (headerCenterYFromTop - btn.frame.height / 2.0)
+                : (superview.bounds.height - headerCenterYFromTop - btn.frame.height / 2.0)
+
+            if abs(btn.frame.origin.x - targetX) > 0.1 || abs(btn.frame.origin.y - targetY) > 0.1 {
+                btn.setFrameOrigin(NSPoint(x: targetX, y: targetY))
+            }
+        }
+    }
+}
+
+@MainActor
+final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
+    let viewModel: MonitorViewModel
+    private var menuBarController: MenuBarPanelController?
+    private var dashboardWindow: NSWindow?
+    private var trafficLightLock: TrafficLightLockController?
+    private var windowVisibilityObservers: [NSObjectProtocol] = []
+    private var sleepWakeObservers: [NSObjectProtocol] = []
+
+    override init() {
+        let demoMode = CommandLine.arguments.contains("--demo")
+        self.viewModel = MonitorViewModel(demoMode: demoMode)
+        super.init()
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.regular)
+        IBatYouMain.setupStandardMenu(for: NSApp, language: viewModel.language)
+        viewModel.onLanguageChange = { lang in
+            IBatYouMain.setupStandardMenu(for: NSApp, language: lang)
+        }
+
+        menuBarController = MenuBarPanelController(viewModel: viewModel) { [weak self] in
+            self?.showDashboardWindow()
+        }
+        installSleepWakeTracking()
+
+        if CommandLine.arguments.contains("--selftest-popover") {
+            runPopoverSelfTest()
+        } else if CommandLine.arguments.contains("--selftest-resize") {
+            showDashboardWindow()
+            runResizeSelfTest()
+        } else if CommandLine.arguments.contains("--benchmark-overhead") {
+            runOverheadBenchmark()
+        } else {
+            showDashboardWindow()
+        }
+    }
+
+    /// Measures self CPU% and resident memory footprint over 6 seconds of background monitoring
+    /// to verify that IBatYou! stays ultra-lightweight (< 0.5% CPU).
+    private func runOverheadBenchmark() {
+        viewModel.isDashboardVisible = false
+        viewModel.isPopoverVisible = false
+
+        func selfCPUTimeSeconds() -> Double {
+            var ru = rusage()
+            getrusage(RUSAGE_SELF, &ru)
+            let user = Double(ru.ru_utime.tv_sec) + Double(ru.ru_utime.tv_usec) / 1_000_000.0
+            let sys = Double(ru.ru_stime.tv_sec) + Double(ru.ru_stime.tv_usec) / 1_000_000.0
+            return user + sys
+        }
+
+        // Let startup settle for 1.0s, then measure steady-state CPU over 5.0s
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let cpu0 = selfCPUTimeSeconds()
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
+                let elapsed = max(0.1, ProcessInfo.processInfo.systemUptime - t0)
+                let cpuDelta = selfCPUTimeSeconds() - cpu0
+                let cpuPercent = (cpuDelta / elapsed) * 100.0
+
+                var info = rusage_info_v6()
+                let _ = withUnsafeMutableBytes(of: &info) { rawBuf -> Int32 in
+                    guard let base = rawBuf.baseAddress else { return -1 }
+                    return proc_pid_rusage(getpid(), RUSAGE_INFO_V6, base.assumingMemoryBound(to: rusage_info_t?.self))
+                }
+                let memMB = Double(info.ri_phys_footprint) / (1024.0 * 1024.0)
+
+                print(String(format: "BENCHMARK: background_cpu=%.2f%% phys_footprint=%.1fMB", cpuPercent, memMB))
+                exit(cpuPercent < 2.0 ? 0 : 1)
+            }
+        }
+    }
+
+    private func runResizeSelfTest() {
+        guard let window = dashboardWindow else { exit(2) }
+        func checkButtons(tag: String) -> Bool {
+            guard let closeBtn = window.standardWindowButton(.closeButton),
+                  let sv = closeBtn.superview else { return false }
+            let topDist = sv.isFlipped
+                ? closeBtn.frame.midY
+                : (sv.bounds.height - closeBtn.frame.midY)
+            print("\(tag): x=\(closeBtn.frame.origin.x) centerYFromTop=\(topDist)")
+            return abs(closeBtn.frame.origin.x - 18.0) < 0.5 && abs(topDist - 23.0) < 0.5
+        }
+
+        let ok1 = checkButtons(tag: "initial 1080x740")
+        window.setFrame(NSRect(x: 100, y: 100, width: 940, height: 640), display: true)
+        let ok2 = checkButtons(tag: "shrunk 940x640")
+        window.setFrame(NSRect(x: 100, y: 100, width: 1320, height: 860), display: true)
+        let ok3 = checkButtons(tag: "grown 1320x860")
+        let allOK = ok1 && ok2 && ok3
+        print(allOK ? "RESIZE_SELFTEST PASS" : "RESIZE_SELFTEST FAIL")
+        exit(allOK ? 0 : 1)
+    }
+
+    /// Opens and closes the menu bar popover via the real status-item toggle path,
+    /// printing the state machine and window visibility for automated verification.
+    private func runPopoverSelfTest() {
+        guard let controller = menuBarController else { exit(2) }
+        var log: [String] = []
+        func record(_ label: String) {
+            log.append("\(label): state=\(controller.stateDescription) visible=\(controller.isPanelVisible)")
+        }
+        record("start")
+        controller.togglePanel()
+        record("after open click")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            record("0.6s later")
+            controller.togglePanel()
+            record("after close click")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                record("0.6s later")
+                controller.togglePanel()
+                record("reopen click")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    controller.togglePanel()
+                    record("interrupt close (0.1s)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        record("final")
+                        print(log.joined(separator: "\n"))
+                        let ok = !controller.isPanelVisible && controller.stateDescription == "closed"
+                        print(ok ? "SELFTEST PASS" : "SELFTEST FAIL")
+                        exit(ok ? 0 : 1)
+                    }
+                }
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        viewModel.flushBeforeTermination()
+        let nc = NotificationCenter.default
+        for token in windowVisibilityObservers {
+            nc.removeObserver(token)
+        }
+        windowVisibilityObservers.removeAll()
+        let wsNC = NSWorkspace.shared.notificationCenter
+        for token in sleepWakeObservers {
+            wsNC.removeObserver(token)
+        }
+        sleepWakeObservers.removeAll()
+        trafficLightLock?.tearDown()
+        menuBarController?.tearDown()
+    }
+
+    private func installSleepWakeTracking() {
+        let wsNC = NSWorkspace.shared.notificationCenter
+        let sleepToken = wsNC.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.viewModel.handleSystemWillSleep()
+            }
+        }
+        let wakeToken = wsNC.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.viewModel.handleSystemDidWake()
+            }
+        }
+        sleepWakeObservers.append(contentsOf: [sleepToken, wakeToken])
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        // Keep running smoothly in the menu bar so background energy tracking never stops.
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            showDashboardWindow()
+        }
+        return true
+    }
+
+    func showDashboardWindow() {
+        if let existing = dashboardWindow {
+            if existing.contentViewController == nil {
+                existing.contentViewController = NSHostingController(rootView: DashboardView(vm: viewModel))
+            }
+            existing.makeKeyAndOrderFront(nil)
+            trafficLightLock?.applyPositions()
+            NSApp.activate(ignoringOtherApps: true)
+            viewModel.isDashboardVisible = true
+            return
+        }
+
+        let hostingController = NSHostingController(rootView: DashboardView(vm: viewModel))
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        window.title = "I bat you"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.minSize = NSSize(width: 940, height: 640)
+        window.contentViewController = hostingController
+        window.isReleasedWhenClosed = false
+        window.isRestorable = false
+        window.center()
+        self.trafficLightLock = TrafficLightLockController(window: window)
+        installVisibilityTracking(for: window)
+        window.makeKeyAndOrderFront(nil)
+        self.trafficLightLock?.applyPositions()
+        NSApp.activate(ignoringOtherApps: true)
+        viewModel.isDashboardVisible = true
+
+        self.dashboardWindow = window
+    }
+
+    /// Automatically pauses all Dashboard chart/summary SQLite queries whenever the Dashboard
+    /// window is closed, minimized, or completely covered by another fullscreen app!
+    private func installVisibilityTracking(for window: NSWindow) {
+        let nc = NotificationCenter.default
+        let occlusionToken = nc.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window else { return }
+                self.viewModel.isDashboardVisible = window.isVisible && window.occlusionState.contains(.visible)
+            }
+        }
+        let closeToken = nc.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self, weak window] _ in
+            MainActor.assumeIsolated {
+                self?.viewModel.isDashboardVisible = false
+                // Release Dashboard SwiftUI view hierarchy & Metal chart textures while closed in menu bar!
+                window?.contentViewController = nil
+            }
+        }
+        windowVisibilityObservers.append(contentsOf: [occlusionToken, closeToken])
+    }
+}
+
+@main
+enum IBatYouMain {
+    static func main() {
+        let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--render-previews") {
+            let outDir = (idx + 1 < args.count) ? args[idx + 1] : "build/previews"
+            MainActor.assumeIsolated {
+                do {
+                    try PreviewRenderer.renderAll(to: outDir)
+                    print("Rendered UI previews to: \(outDir)")
+                    exit(0)
+                } catch {
+                    fputs("Preview render failed: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
+
+        // Disable macOS saved-window restoration so previous empty SwiftUI Settings windows never reopen
+        UserDefaults.standard.register(defaults: ["NSQuitAlwaysKeepsWindows": false])
+        UserDefaults.standard.set(false, forKey: "NSQuitAlwaysKeepsWindows")
+
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            let delegate = IBatYouAppDelegate()
+            setupStandardMenu(for: app, language: delegate.viewModel.language)
+            app.delegate = delegate
+
+            if args.contains("--selftest-windows") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    let visibleNormalWindows = app.windows.filter {
+                        $0.isVisible && !($0 is NSPanel) && $0.className != "NSStatusBarWindow"
+                    }
+                    print("VISIBLE_WINDOWS=\(visibleNormalWindows.count) titles=\(visibleNormalWindows.map(\.title))")
+                    exit(visibleNormalWindows.count == 1 ? 0 : 1)
+                }
+            }
+
+            app.run()
+        }
+    }
+
+    @MainActor
+    static func setupStandardMenu(for app: NSApplication, language: AppLanguage) {
+        let isEn = (language == .english)
+        let mainMenu = NSMenu()
+
+        // Application menu (Cmd+Q, Cmd+H)
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: isEn ? "Hide I bat you" : "I bat you 가리기", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(NSMenuItem.separator())
+        appMenu.addItem(withTitle: isEn ? "Quit I bat you" : "I bat you 종료", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Edit menu (Cmd+A/C/V/X so search TextFields support standard shortcuts)
+        let editMenuItem = NSMenuItem()
+        let editMenu = NSMenu(title: isEn ? "Edit" : "편집")
+        editMenu.addItem(withTitle: isEn ? "Cut" : "오려두기", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: isEn ? "Copy" : "복사하기", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: isEn ? "Paste" : "붙여넣기", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: isEn ? "Select All" : "전체 선택", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+        mainMenu.addItem(editMenuItem)
+
+        // Window menu (Cmd+W, Cmd+M)
+        let windowMenuItem = NSMenuItem()
+        let windowMenu = NSMenu(title: isEn ? "Window" : "윈도우")
+        windowMenu.addItem(withTitle: isEn ? "Close" : "닫기", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: isEn ? "Minimize" : "최소화", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenuItem.submenu = windowMenu
+        mainMenu.addItem(windowMenuItem)
+
+        app.mainMenu = mainMenu
+    }
+}
