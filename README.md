@@ -1,4 +1,6 @@
 <img width="150" height="150" alt="AppIconPreview" src="https://github.com/user-attachments/assets/663d9efe-20f6-46c5-8137-fc30089adc5a" />
+<img width="1024" height="1024" alt="AppIcon" src="https://github.com/user-attachments/assets/2d7ec043-11d1-49c3-935f-0af5e79d1e30" />
+
 
 # I bat you
 
