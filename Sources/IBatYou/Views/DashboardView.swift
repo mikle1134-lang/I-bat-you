@@ -622,7 +622,7 @@ struct DashboardView: View {
     // MARK: - About footer (hosts the easter egg: tap the icon 5 times)
 
     private var appVersionText: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
     }
 
     private var aboutFooter: some View {
