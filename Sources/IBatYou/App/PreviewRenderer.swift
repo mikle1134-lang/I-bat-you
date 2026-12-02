@@ -122,6 +122,23 @@ enum PreviewRenderer {
             to: dirURL.appendingPathComponent("9_health_settings_unlocked.png"),
             lightMode: true
         )
+
+        // 10. v1.2.0 Preferences (Launch at Login row, egg locked) at min width, KO/EN
+        vm.easterEggUnlocked = false
+        vm.menuBarMascotEnabled = false
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 860),
+            to: dirURL.appendingPathComponent("10_settings_v120.png"),
+            lightMode: true
+        )
+        vm.language = .english
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 860),
+            to: dirURL.appendingPathComponent("10_settings_v120_en.png"),
+            lightMode: true
+        )
     }
 
     private static func renderPopoverHostPreview(vm: MonitorViewModel, to url: URL) throws {

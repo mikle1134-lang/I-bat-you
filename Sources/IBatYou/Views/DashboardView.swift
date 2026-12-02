@@ -533,6 +533,35 @@ struct DashboardView: View {
                             }
                         }
 
+                        GridRow {
+                            Text(vm.tr("시작", "Startup"))
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Toggle(
+                                    vm.tr("로그인 시 자동 실행", "Launch at Login"),
+                                    isOn: Binding(
+                                        get: { vm.launchAtLoginEnabled },
+                                        set: { vm.setLaunchAtLogin($0) }
+                                    )
+                                )
+                                .toggleStyle(.switch)
+                                .font(.system(size: 14))
+                                if let hint = vm.launchAtLoginHint {
+                                    Text(hint)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if vm.launchAtLoginNeedsSettings {
+                                        Button(vm.tr("시스템 설정 열기", "Open System Settings")) {
+                                            vm.openLoginItemsSettings()
+                                        }
+                                        .font(.system(size: 12.5))
+                                    }
+                                }
+                            }
+                        }
+
                         if vm.easterEggUnlocked {
                             GridRow {
                                 Text(vm.tr("마스코트", "Mascot"))
@@ -595,6 +624,7 @@ struct DashboardView: View {
             }
             .padding(18)
         }
+        .onAppear { vm.refreshLaunchAtLoginStatus() }
         .overlay(alignment: .bottom) {
             if let toast = eggToast {
                 Text(toast)
@@ -622,7 +652,7 @@ struct DashboardView: View {
     // MARK: - About footer (hosts the easter egg: tap the icon 5 times)
 
     private var appVersionText: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0"
     }
 
     private var aboutFooter: some View {

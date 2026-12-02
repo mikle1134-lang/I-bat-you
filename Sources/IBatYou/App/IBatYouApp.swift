@@ -1,5 +1,6 @@
 import AppKit
 import IBatYouCore
+import ServiceManagement
 import SwiftUI
 
 /// Keeps the native macOS window traffic-light buttons (`🔴🟡🟢`) permanently aligned with our
@@ -138,11 +139,58 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
         } else if CommandLine.arguments.contains("--selftest-resize") {
             showDashboardWindow()
             runResizeSelfTest()
+        } else if CommandLine.arguments.contains("--selftest-session-egg") {
+            runSessionEggSelfTest()
+        } else if CommandLine.arguments.contains("--selftest-login-item") {
+            runLoginItemSelfTest()
         } else if CommandLine.arguments.contains("--benchmark-overhead") {
             runOverheadBenchmark()
         } else {
             showDashboardWindow()
         }
+    }
+
+    /// Confirms the easter egg stays in memory only: leftover UserDefaults keys are ignored,
+    /// toggling it on does not write them back, and window-close is not involved.
+    private func runSessionEggSelfTest() {
+        let defaults = UserDefaults.standard
+        let launchLocked = !viewModel.easterEggUnlocked && !viewModel.menuBarMascotEnabled
+        defaults.removeObject(forKey: "IBatYou.easterEggUnlocked")
+        defaults.removeObject(forKey: "IBatYou.menuBarMascot")
+        viewModel.easterEggUnlocked = true
+        viewModel.menuBarMascotEnabled = true
+        let inMemoryOn = viewModel.usesMascotMenuBarIcon
+        let wroteUnlock = defaults.object(forKey: "IBatYou.easterEggUnlocked") != nil
+        let wroteMascot = defaults.object(forKey: "IBatYou.menuBarMascot") != nil
+        viewModel.easterEggUnlocked = false
+        let mascotFollowsLock = !viewModel.menuBarMascotEnabled && !viewModel.usesMascotMenuBarIcon
+        let ok = launchLocked && inMemoryOn && !wroteUnlock && !wroteMascot && mascotFollowsLock
+        print("SESSION_EGG_SELFTEST launchLocked=\(launchLocked) inMemoryOn=\(inMemoryOn) wroteUnlock=\(wroteUnlock) wroteMascot=\(wroteMascot) mascotFollowsLock=\(mascotFollowsLock)")
+        print(ok ? "SESSION_EGG_SELFTEST PASS" : "SESSION_EGG_SELFTEST FAIL")
+        exit(ok ? 0 : 1)
+    }
+
+    /// Prints and round-trips `SMAppService.mainApp` (register then unregister). Informational:
+    /// ad-hoc signed apps may land in `.requiresApproval` or `.notFound` rather than `.enabled`.
+    private func runLoginItemSelfTest() {
+        func describe() -> String {
+            switch SMAppService.mainApp.status {
+            case .enabled: return "enabled"
+            case .notRegistered: return "notRegistered"
+            case .notFound: return "notFound"
+            case .requiresApproval: return "requiresApproval"
+            @unknown default: return "unknown"
+            }
+        }
+        print("LOGIN_ITEM initial status=\(describe()) bundle=\(Bundle.main.bundlePath)")
+        viewModel.refreshLaunchAtLoginStatus()
+        print("LOGIN_ITEM after refresh enabled=\(viewModel.launchAtLoginEnabled) needsSettings=\(viewModel.launchAtLoginNeedsSettings) hint=\(viewModel.launchAtLoginHint ?? "nil")")
+        viewModel.setLaunchAtLogin(true)
+        print("LOGIN_ITEM after register status=\(describe()) enabled=\(viewModel.launchAtLoginEnabled) needsSettings=\(viewModel.launchAtLoginNeedsSettings) hint=\(viewModel.launchAtLoginHint ?? "nil")")
+        viewModel.setLaunchAtLogin(false)
+        print("LOGIN_ITEM after unregister status=\(describe()) enabled=\(viewModel.launchAtLoginEnabled) hint=\(viewModel.launchAtLoginHint ?? "nil")")
+        print("LOGIN_ITEM_SELFTEST DONE")
+        exit(0)
     }
 
     /// Switches between a regular Dock app and a menu-bar-only (accessory) app at runtime.

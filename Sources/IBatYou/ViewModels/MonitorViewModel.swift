@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import IBatYouCore
 import Observation
+import ServiceManagement
 import UniformTypeIdentifiers
 
 public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Sendable {
@@ -663,25 +664,89 @@ public final class MonitorViewModel {
         }
     }
     /// Easter egg: unlocked by tapping the app icon in Preferences 5 times.
+    /// In-memory only — a full quit (Cmd+Q) locks it again. Closing windows does not.
     public var easterEggUnlocked: Bool {
         didSet {
-            if !isDemoMode {
-                UserDefaults.standard.set(easterEggUnlocked, forKey: "IBatYou.easterEggUnlocked")
-            }
             if !easterEggUnlocked { menuBarMascotEnabled = false }
         }
     }
     /// Shows the simplified mascot glyph in the menu bar instead of the battery symbol.
     public var menuBarMascotEnabled: Bool {
         didSet {
-            if !isDemoMode {
-                UserDefaults.standard.set(menuBarMascotEnabled, forKey: "IBatYou.menuBarMascot")
-            }
             onMenuBarUpdate?()
         }
     }
     /// True only when the easter egg is unlocked AND switched on.
     public var usesMascotMenuBarIcon: Bool { easterEggUnlocked && menuBarMascotEnabled }
+
+    /// Launch at Login via `SMAppService.mainApp`. Reflects the real system status, not a preference.
+    public var launchAtLoginEnabled: Bool = false
+    public var launchAtLoginHint: String?
+    public var launchAtLoginNeedsSettings: Bool = false
+
+    public func refreshLaunchAtLoginStatus() {
+        guard !isDemoMode else { return }
+        applyLaunchAtLogin(status: SMAppService.mainApp.status, error: nil)
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        guard !isDemoMode else { return }
+        var caught: Error?
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else if SMAppService.mainApp.status != .notRegistered {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            caught = error
+        }
+        applyLaunchAtLogin(status: SMAppService.mainApp.status, error: caught)
+    }
+
+    public func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    private func applyLaunchAtLogin(status: SMAppService.Status, error: Error?) {
+        launchAtLoginEnabled = (status == .enabled)
+        launchAtLoginNeedsSettings = (status == .requiresApproval)
+        if let error {
+            if status == .requiresApproval {
+                launchAtLoginHint = tr(
+                    "시스템 설정 > 로그인 항목에서 이 앱을 허용해 주세요.",
+                    "Allow this app in System Settings → Login Items."
+                )
+                launchAtLoginNeedsSettings = true
+            } else if status == .notFound {
+                launchAtLoginHint = tr(
+                    "응용 프로그램 폴더에 설치된 앱에서만 설정할 수 있어요.",
+                    "This can only be set from the app installed in Applications."
+                )
+            } else {
+                launchAtLoginHint = tr(
+                    "로그인 시 자동 실행을 바꾸지 못했어요. \(error.localizedDescription)",
+                    "Couldn't update Launch at Login. \(error.localizedDescription)"
+                )
+            }
+            return
+        }
+        switch status {
+        case .enabled, .notRegistered:
+            launchAtLoginHint = nil
+        case .requiresApproval:
+            launchAtLoginHint = tr(
+                "시스템 설정 > 로그인 항목에서 이 앱을 허용해 주세요.",
+                "Allow this app in System Settings → Login Items."
+            )
+        case .notFound:
+            // Fresh ad-hoc builds often report `.notFound` until the first successful
+            // `register()`, which still works — don't discourage the user on open.
+            launchAtLoginHint = nil
+        @unknown default:
+            launchAtLoginHint = nil
+        }
+    }
     public var retentionDays: Int {
         didSet {
             UserDefaults.standard.set(retentionDays, forKey: "IBatYou.retentionDays")
@@ -727,9 +792,13 @@ public final class MonitorViewModel {
         }
 
         self.hideDockIcon = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.hideDockIcon")
-        let eggUnlocked = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.easterEggUnlocked")
-        self.easterEggUnlocked = eggUnlocked
-        self.menuBarMascotEnabled = eggUnlocked && UserDefaults.standard.bool(forKey: "IBatYou.menuBarMascot")
+        // Easter egg is session-only. Drop any leftover keys from v1.1.0.
+        if !demoMode {
+            UserDefaults.standard.removeObject(forKey: "IBatYou.easterEggUnlocked")
+            UserDefaults.standard.removeObject(forKey: "IBatYou.menuBarMascot")
+        }
+        self.easterEggUnlocked = false
+        self.menuBarMascotEnabled = false
 
         let savedRetention = UserDefaults.standard.integer(forKey: "IBatYou.retentionDays")
         self.retentionDays = savedRetention > 0 ? savedRetention : 30
