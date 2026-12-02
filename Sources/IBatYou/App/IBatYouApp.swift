@@ -115,7 +115,11 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        // Dock icon visibility is a user preference (default: visible).
+        NSApp.setActivationPolicy(viewModel.hideDockIcon ? .accessory : .regular)
+        viewModel.onDockIconPolicyChange = { [weak self] hidden in
+            self?.applyDockIconPolicy(hidden: hidden)
+        }
         IBatYouMain.setupStandardMenu(for: NSApp, language: viewModel.language)
         viewModel.onLanguageChange = { lang in
             IBatYouMain.setupStandardMenu(for: NSApp, language: lang)
@@ -128,6 +132,9 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
 
         if CommandLine.arguments.contains("--selftest-popover") {
             runPopoverSelfTest()
+        } else if CommandLine.arguments.contains("--selftest-dock") {
+            showDashboardWindow()
+            runDockSelfTest()
         } else if CommandLine.arguments.contains("--selftest-resize") {
             showDashboardWindow()
             runResizeSelfTest()
@@ -135,6 +142,25 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             runOverheadBenchmark()
         } else {
             showDashboardWindow()
+        }
+    }
+
+    /// Switches between a regular Dock app and a menu-bar-only (accessory) app at runtime.
+    /// macOS can drop focus / hide windows when the policy changes, so the dashboard (if open)
+    /// is re-ordered front and the app re-activated on the next run-loop turn.
+    private func applyDockIconPolicy(hidden: Bool) {
+        let target: NSApplication.ActivationPolicy = hidden ? .accessory : .regular
+        guard NSApp.activationPolicy() != target else { return }
+        let wasVisible = dashboardWindow?.isVisible ?? false
+        NSApp.setActivationPolicy(target)
+        IBatYouMain.setupStandardMenu(for: NSApp, language: viewModel.language)
+        guard wasVisible, let window = dashboardWindow else { return }
+        // The policy switch finishes asynchronously in WindowServer; re-assert focus twice.
+        for delay in [0.0, 0.25] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
         }
     }
 
@@ -171,6 +197,39 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
 
                 print(String(format: "BENCHMARK: background_cpu=%.2f%% phys_footprint=%.1fMB", cpuPercent, memMB))
                 exit(cpuPercent < 2.0 ? 0 : 1)
+            }
+        }
+    }
+
+    /// Toggles the Dock-icon preference (use with `--demo` so nothing is persisted) and prints the
+    /// activation policy plus dashboard window state after each switch.
+    private func runDockSelfTest() {
+        func state(_ tag: String) -> (Bool, String) {
+            let policy = NSApp.activationPolicy()
+            let name = policy == .regular ? "regular" : (policy == .accessory ? "accessory" : "prohibited")
+            let w = dashboardWindow
+            let line = "\(tag): policy=\(name) windowVisible=\(w?.isVisible ?? false) windowKey=\(w?.isKeyWindow ?? false) appActive=\(NSApp.isActive) mainMenuItems=\(NSApp.mainMenu?.items.count ?? 0)"
+            print(line)
+            return (w?.isVisible ?? false, name)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            let s0 = state("launch")
+            self.viewModel.hideDockIcon = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let s1 = state("hidden")
+                // Reopen path while in accessory mode (menu bar item -> dashboard)
+                self.dashboardWindow?.orderOut(nil)
+                self.showDashboardWindow()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    let s2 = state("reopened-while-hidden")
+                    self.viewModel.hideDockIcon = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        let s3 = state("shown-again")
+                        let ok = s0.1 == "regular" && s1.1 == "accessory" && s1.0 && s2.0 && s2.1 == "accessory" && s3.1 == "regular" && s3.0
+                        print(ok ? "DOCK_SELFTEST PASS" : "DOCK_SELFTEST FAIL")
+                        exit(ok ? 0 : 1)
+                    }
+                }
             }
         }
     }

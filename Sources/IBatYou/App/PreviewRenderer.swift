@@ -104,6 +104,24 @@ enum PreviewRenderer {
             to: dirURL.appendingPathComponent("5_app_comparison_en.png"),
             lightMode: true
         )
+
+        // 8. Easter-egg mascot menu bar glyph (large, light + dark) and unlocked Preferences (KO/EN)
+        try MenuBarMascotGlyph.renderPreviews(to: dirURL)
+        vm.easterEggUnlocked = true
+        vm.menuBarMascotEnabled = true
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 900),
+            to: dirURL.appendingPathComponent("9_health_settings_unlocked_en.png"),
+            lightMode: true
+        )
+        vm.language = .korean
+        try renderView(
+            DashboardView(vm: vm, initialSection: .healthAndSettings, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 900),
+            to: dirURL.appendingPathComponent("9_health_settings_unlocked.png"),
+            lightMode: true
+        )
     }
 
     private static func renderPopoverHostPreview(vm: MonitorViewModel, to url: URL) throws {

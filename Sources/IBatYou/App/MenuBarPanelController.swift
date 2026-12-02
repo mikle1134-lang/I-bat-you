@@ -277,9 +277,14 @@ final class MenuBarPanelController: NSObject {
         let iconName = viewModel.menuBarIconName
         let label = viewModel.menuBarLabel
 
-        if force || iconName != lastStatusIcon {
-            lastStatusIcon = iconName
-            if let cached = statusSymbolCache[iconName] {
+        // Easter-egg mascot (full-color app-icon artwork, cached) replaces the battery symbol.
+        let usesMascot = viewModel.usesMascotMenuBarIcon
+        let effectiveIcon = usesMascot ? "ibatyou.mascot" : iconName
+        if force || effectiveIcon != lastStatusIcon {
+            lastStatusIcon = effectiveIcon
+            if usesMascot {
+                button.image = MenuBarMascotGlyph.image()
+            } else if let cached = statusSymbolCache[iconName] {
                 button.image = cached
             } else if let symbol = NSImage(systemSymbolName: iconName, accessibilityDescription: "I bat you") {
                 symbol.isTemplate = true

@@ -58,6 +58,11 @@ struct DashboardView: View {
     @State private var isHoveringSidebarToggle: Bool = false
     @State private var showCustomRangePopover: Bool = false
     @State private var showClearConfirm: Bool = false
+    // Easter egg (tap the app icon in Preferences 5 times)
+    @State private var eggTapCount: Int = 0
+    @State private var eggLastTap: Date = .distantPast
+    @State private var eggWiggle: Double = 0
+    @State private var eggToast: String?
     @Environment(\.colorScheme) private var colorScheme
     private let isSnapshotPreview: Bool
 
@@ -515,6 +520,38 @@ struct DashboardView: View {
                         }
 
                         GridRow {
+                            Text(vm.tr("Dock", "Dock"))
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Toggle(vm.tr("Dock 아이콘 숨기기", "Hide Dock icon"), isOn: $vm.hideDockIcon)
+                                    .toggleStyle(.switch)
+                                    .font(.system(size: 14))
+                                Text(vm.tr("숨겨도 메뉴바 아이콘으로 언제든 열 수 있어요.", "You can still open the app from the menu bar icon."))
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if vm.easterEggUnlocked {
+                            GridRow {
+                                Text(vm.tr("마스코트", "Mascot"))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 10) {
+                                    Toggle(vm.tr("배터리 대신 메뉴바에 표시", "Show in menu bar instead of battery"), isOn: $vm.menuBarMascotEnabled)
+                                        .toggleStyle(.switch)
+                                        .font(.system(size: 14))
+                                    Image(nsImage: MenuBarMascotGlyph.image())
+                                        .resizable()
+                                        .scaledToFit()
+                                        .frame(height: 20)
+                                }
+                                .transition(.opacity.combined(with: .move(edge: .top)))
+                            }
+                        }
+
+                        GridRow {
                             Text(vm.tr("기록 보관", "Keep History"))
                                 .font(.system(size: 14))
                                 .foregroundStyle(.secondary)
@@ -553,8 +590,24 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(.background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(.quaternary, lineWidth: 1))
+
+                aboutFooter
             }
             .padding(18)
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = eggToast {
+                Text(toast)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().stroke(AppTheme.accent.opacity(0.55), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .allowsHitTesting(false)
+            }
         }
         .alert(vm.tr("모든 배터리 및 앱 기록을 삭제할까요?", "Reset all recorded battery & app history?"), isPresented: $showClearConfirm) {
             Button(vm.tr("취소", "Cancel"), role: .cancel) {}
@@ -563,6 +616,63 @@ struct DashboardView: View {
             }
         } message: {
             Text(vm.tr("수집된 시계열 로그만 초기화됩니다.", "All recorded time-series telemetry logs will be cleared."))
+        }
+    }
+
+    // MARK: - About footer (hosts the easter egg: tap the icon 5 times)
+
+    private var appVersionText: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+    }
+
+    private var aboutFooter: some View {
+        HStack(spacing: 10) {
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 30, height: 30)
+                .rotationEffect(.degrees(eggWiggle))
+                .contentShape(Rectangle())
+                .onTapGesture { handleEggTap() }
+            Text("I bat you  v\(appVersionText)")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 6)
+    }
+
+    /// 5 taps (each within 2s of the previous one) on the footer app icon unlock the mascot option.
+    private func handleEggTap() {
+        let now = Date()
+        eggTapCount = now.timeIntervalSince(eggLastTap) < 2.0 ? eggTapCount + 1 : 1
+        eggLastTap = now
+
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.35)) {
+            eggWiggle = eggTapCount % 2 == 0 ? 14 : -14
+        }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.5).delay(0.12)) {
+            eggWiggle = 0
+        }
+
+        guard eggTapCount >= 5 else { return }
+        eggTapCount = 0
+        let message: String
+        if vm.easterEggUnlocked {
+            message = vm.tr("🎀 마스코트는 이미 깨어 있어요!", "🎀 The mascot is already awake!")
+        } else {
+            message = vm.tr("🎀 앗, 들켰다! 이제 메뉴바에 나를 데려갈 수 있어요", "🎀 You found me! I can ride in your menu bar now")
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                vm.easterEggUnlocked = true
+            }
+        }
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            eggToast = message
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.8))
+            if eggToast == message {
+                withAnimation(.easeOut(duration: 0.25)) { eggToast = nil }
+            }
         }
     }
 

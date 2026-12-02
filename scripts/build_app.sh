@@ -28,9 +28,9 @@ if [[ "${IBATYOU_DISABLE_SANDBOX:-0}" == "1" ]]; then
   SWIFT_FLAGS+=(--disable-sandbox)
 fi
 
-swift build -c release "${SWIFT_FLAGS[@]}"
+swift build -c release ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
 
-BIN_PATH="$(swift build -c release "${SWIFT_FLAGS[@]}" --show-bin-path)/${EXEC_NAME}"
+BIN_PATH="$(swift build -c release ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/${EXEC_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "Error: Built binary not found at ${BIN_PATH}" >&2
   exit 1

@@ -652,6 +652,36 @@ public final class MonitorViewModel {
             onMenuBarUpdate?()
         }
     }
+    /// Hides the Dock icon (`NSApp.setActivationPolicy(.accessory)`); the menu bar item stays the way in.
+    public var onDockIconPolicyChange: ((Bool) -> Void)?
+    public var hideDockIcon: Bool {
+        didSet {
+            if !isDemoMode {
+                UserDefaults.standard.set(hideDockIcon, forKey: "IBatYou.hideDockIcon")
+            }
+            onDockIconPolicyChange?(hideDockIcon)
+        }
+    }
+    /// Easter egg: unlocked by tapping the app icon in Preferences 5 times.
+    public var easterEggUnlocked: Bool {
+        didSet {
+            if !isDemoMode {
+                UserDefaults.standard.set(easterEggUnlocked, forKey: "IBatYou.easterEggUnlocked")
+            }
+            if !easterEggUnlocked { menuBarMascotEnabled = false }
+        }
+    }
+    /// Shows the simplified mascot glyph in the menu bar instead of the battery symbol.
+    public var menuBarMascotEnabled: Bool {
+        didSet {
+            if !isDemoMode {
+                UserDefaults.standard.set(menuBarMascotEnabled, forKey: "IBatYou.menuBarMascot")
+            }
+            onMenuBarUpdate?()
+        }
+    }
+    /// True only when the easter egg is unlocked AND switched on.
+    public var usesMascotMenuBarIcon: Bool { easterEggUnlocked && menuBarMascotEnabled }
     public var retentionDays: Int {
         didSet {
             UserDefaults.standard.set(retentionDays, forKey: "IBatYou.retentionDays")
@@ -695,6 +725,11 @@ public final class MonitorViewModel {
         } else {
             self.menuBarStyle = .wattsAndPercent
         }
+
+        self.hideDockIcon = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.hideDockIcon")
+        let eggUnlocked = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.easterEggUnlocked")
+        self.easterEggUnlocked = eggUnlocked
+        self.menuBarMascotEnabled = eggUnlocked && UserDefaults.standard.bool(forKey: "IBatYou.menuBarMascot")
 
         let savedRetention = UserDefaults.standard.integer(forKey: "IBatYou.retentionDays")
         self.retentionDays = savedRetention > 0 ? savedRetention : 30
