@@ -118,7 +118,9 @@ public final class TelemetryDatabase: @unchecked Sendable {
             used_hw_energy INTEGER NOT NULL DEFAULT 0
         );
 
-        CREATE INDEX IF NOT EXISTS idx_app_samples_ts ON app_samples(timestamp);
+        -- `idx_app_samples_ts` was a strict prefix of `idx_app_samples_ts_energy`; the planner never used it
+        -- but every insert had to maintain it. Dropped in v1.2.1.
+        DROP INDEX IF EXISTS idx_app_samples_ts;
         CREATE INDEX IF NOT EXISTS idx_app_samples_bundle_ts ON app_samples(bundle_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_app_samples_ts_energy ON app_samples(timestamp, bundle_id, estimated_energy_wh);
 

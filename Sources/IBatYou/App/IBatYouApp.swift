@@ -143,10 +143,115 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             runSessionEggSelfTest()
         } else if CommandLine.arguments.contains("--selftest-login-item") {
             runLoginItemSelfTest()
+        } else if let idx = CommandLine.arguments.firstIndex(of: "--measure-states") {
+            let secs = (idx + 1 < CommandLine.arguments.count ? Double(CommandLine.arguments[idx + 1]) : nil) ?? 30
+            runStateMeasurement(secondsPerState: secs)
         } else if CommandLine.arguments.contains("--benchmark-overhead") {
             runOverheadBenchmark()
         } else {
             showDashboardWindow()
+        }
+    }
+
+    /// Developer tool: walks through the real UI states and prints CPU %, wakeups/s, power (mW from
+    /// `ri_energy_nj`), footprint and threads for each, using the kernel's own per-process counters.
+    /// Run with a throwaway `HOME` so the test instance never touches the real telemetry DB.
+    private func runStateMeasurement(secondsPerState: Double) {
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        func ns(_ t: UInt64) -> Double { Double(t) * Double(tb.numer) / Double(tb.denom) }
+        func usage() -> rusage_info_v6 {
+            var info = rusage_info_v6()
+            _ = withUnsafeMutableBytes(of: &info) { raw -> Int32 in
+                proc_pid_rusage(getpid(), RUSAGE_INFO_V6, raw.baseAddress!.assumingMemoryBound(to: rusage_info_t?.self))
+            }
+            return info
+        }
+        func threadCount() -> Int {
+            var list: thread_act_array_t?
+            var n: mach_msg_type_number_t = 0
+            guard task_threads(mach_task_self_, &list, &n) == KERN_SUCCESS, let list else { return -1 }
+            vm_deallocate(mach_task_self_, vm_address_t(UInt(bitPattern: list)), vm_size_t(Int(n) * MemoryLayout<thread_act_t>.size))
+            return Int(n)
+        }
+        func findScrollView(in view: NSView) -> NSScrollView? {
+            if let sv = view as? NSScrollView, let doc = sv.documentView, doc.frame.height > sv.contentView.bounds.height + 50 { return sv }
+            for sub in view.subviews { if let f = findScrollView(in: sub) { return f } }
+            return nil
+        }
+
+        var scrollTimer: Timer?
+        func measure(_ label: String, _ done: @escaping () -> Void) {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let u0 = usage()
+            DispatchQueue.main.asyncAfter(deadline: .now() + secondsPerState) {
+                let wall = ProcessInfo.processInfo.systemUptime - t0
+                let u1 = usage()
+                let cpuSec = (ns(u1.ri_user_time - u0.ri_user_time) + ns(u1.ri_system_time - u0.ri_system_time)) / 1e9
+                let wk = Double((u1.ri_pkg_idle_wkups - u0.ri_pkg_idle_wkups) + (u1.ri_interrupt_wkups - u0.ri_interrupt_wkups)) / wall
+                let mW = Double(u1.ri_energy_nj - u0.ri_energy_nj) / 1e6 / wall
+                let diskKB = Double(u1.ri_diskio_byteswritten - u0.ri_diskio_byteswritten) / 1024.0 / wall
+                print(String(format: "STATE %-34@ cpu=%.2f%% wakeups/s=%.1f power=%.1fmW footprint=%.1fMB peak=%.1fMB threads=%d diskwrite=%.2fKB/s (%.0fs)",
+                             label as NSString, cpuSec / wall * 100, wk, mW,
+                             Double(u1.ri_phys_footprint) / 1_048_576, Double(u1.ri_lifetime_max_phys_footprint) / 1_048_576,
+                             threadCount(), diskKB, wall))
+                fflush(stdout)
+                done()
+            }
+        }
+        func settle(_ s: Double, _ next: @escaping () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: next)
+        }
+
+        viewModel.isDashboardVisible = false
+        viewModel.isPopoverVisible = false
+        print("MEASURE start pid=\(getpid()) secondsPerState=\(secondsPerState)")
+        settle(3) {
+            measure("1 menu-bar-only (fresh)") {
+                let tOpen0 = ProcessInfo.processInfo.systemUptime
+                self.menuBarController?.openPanel()
+                print(String(format: "MEASURE popover first-open call took %.1f ms", (ProcessInfo.processInfo.systemUptime - tOpen0) * 1000))
+                settle(3) {
+                    measure("2 popover open") {
+                        self.menuBarController?.closePanel()
+                        settle(1.5) {
+                            let tRe0 = ProcessInfo.processInfo.systemUptime
+                            self.menuBarController?.openPanel()
+                            print(String(format: "MEASURE popover re-open call took %.1f ms", (ProcessInfo.processInfo.systemUptime - tRe0) * 1000))
+                            settle(1.0) { self.menuBarController?.closePanel() }
+                        }
+                        settle(4) {
+                            self.showDashboardWindow()
+                            settle(4) {
+                                measure("3 dashboard open idle") {
+                                    if let content = self.dashboardWindow?.contentView, let sv = findScrollView(in: content) {
+                                        var phase = 0.0
+                                        scrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { _ in
+                                            phase += 0.02
+                                            let maxY = max(0, (sv.documentView?.frame.height ?? 0) - sv.contentView.bounds.height)
+                                            let y = (sin(phase) * 0.5 + 0.5) * maxY
+                                            sv.contentView.scroll(to: NSPoint(x: 0, y: y))
+                                            sv.reflectScrolledClipView(sv.contentView)
+                                        }
+                                    } else {
+                                        print("MEASURE note: no scrollable NSScrollView found; scroll state = idle")
+                                    }
+                                    measure("4 dashboard scrolling (60Hz synth)") {
+                                        scrollTimer?.invalidate()
+                                        self.dashboardWindow?.close()
+                                        settle(5) {
+                                            measure("5 menu-bar-only (after dashboard)") {
+                                                print("MEASURE done")
+                                                exit(0)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -450,6 +555,7 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
                 self?.viewModel.isDashboardVisible = false
                 // Release Dashboard SwiftUI view hierarchy & Metal chart textures while closed in menu bar!
                 window?.contentViewController = nil
+                MemoryTrim.scheduleAfterUIClose()
             }
         }
         windowVisibilityObservers.append(contentsOf: [occlusionToken, closeToken])

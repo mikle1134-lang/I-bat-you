@@ -367,7 +367,22 @@ final class MenuBarPanelController: NSObject {
             panel?.orderOut(nil)
             self.state = .closed
             self.viewModel.isPopoverVisible = false
+            self.releasePanelResources()
         }
+    }
+
+    /// Drops the SwiftUI hosting view, blur view and Charts/Metal backing of the closed popover.
+    /// It is rebuilt on the next open (same path as the very first open), so a closed menu bar
+    /// app does not keep ~50 MB of popover UI alive.
+    private func releasePanelResources() {
+        guard state == .closed else { return }
+        panel?.contentView = nil
+        panel = nil
+        animView = nil
+        glassHost = nil
+        lastMeasuredTotalSize = .zero
+        lastVisibleTopAppCount = -1
+        MemoryTrim.scheduleAfterUIClose()
     }
 
     private func animate(layer: CALayer, expand: Bool, completion: @escaping () -> Void) {
