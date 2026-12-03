@@ -23,7 +23,8 @@ enum PreviewRenderer {
         // on a light wallpaper backdrop (matching Light Mode!) to verify 4 corners & bottom clearance.
         try renderPopoverHostPreview(
             vm: vm,
-            to: dirURL.appendingPathComponent("1_menubar_popover.png")
+            to: dirURL.appendingPathComponent("1_menubar_popover.png"),
+            lightMode: true
         )
 
         // 2. Dashboard Overview (Power W & Temp °C charts) — rendered in Light Mode at min-width 940
@@ -78,7 +79,8 @@ enum PreviewRenderer {
         vm.language = .english
         try renderPopoverHostPreview(
             vm: vm,
-            to: dirURL.appendingPathComponent("1_menubar_popover_en.png")
+            to: dirURL.appendingPathComponent("1_menubar_popover_en.png"),
+            lightMode: true
         )
         try renderView(
             DashboardView(vm: vm, initialSection: .overview, flatSnapshotLayout: true),
@@ -104,6 +106,32 @@ enum PreviewRenderer {
             to: dirURL.appendingPathComponent("5_app_comparison_en.png"),
             lightMode: true
         )
+
+        // Dark-mode popover + dashboard (EN/KO) for the README hero
+        try renderPopoverHostPreview(
+            vm: vm,
+            to: dirURL.appendingPathComponent("1_menubar_popover_en_dark.png"),
+            lightMode: false
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .overview, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 760),
+            to: dirURL.appendingPathComponent("2_dashboard_overview_en_dark.png"),
+            lightMode: false
+        )
+        vm.language = .korean
+        try renderPopoverHostPreview(
+            vm: vm,
+            to: dirURL.appendingPathComponent("1_menubar_popover_dark.png"),
+            lightMode: false
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .overview, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 760),
+            to: dirURL.appendingPathComponent("2_dashboard_overview_dark.png"),
+            lightMode: false
+        )
+        vm.language = .english
 
         // 8. Easter-egg mascot menu bar glyph (large, light + dark) and unlocked Preferences (KO/EN)
         try MenuBarMascotGlyph.renderPreviews(to: dirURL)
@@ -141,19 +169,28 @@ enum PreviewRenderer {
         )
     }
 
-    private static func renderPopoverHostPreview(vm: MonitorViewModel, to url: URL) throws {
+    private static func renderPopoverHostPreview(vm: MonitorViewModel, to url: URL, lightMode: Bool = true) throws {
+        let appearance = NSAppearance(named: lightMode ? .aqua : .darkAqua)
         let host = GlassPopoverHostView(rootView: MenuBarPopoverView(vm: vm, isPreview: true), blendingMode: .withinWindow)
-        host.appearance = NSAppearance(named: .aqua)
+        host.appearance = appearance
         let hostSize = host.updateLayoutForFittingSize()
+
+        let backdropColors: [Color] = lightMode
+            ? [
+                Color(red: 0.90, green: 0.92, blue: 0.95),
+                Color(red: 0.78, green: 0.83, blue: 0.90),
+                Color(red: 0.88, green: 0.86, blue: 0.84)
+            ]
+            : [
+                Color(red: 0.10, green: 0.11, blue: 0.14),
+                Color(red: 0.16, green: 0.18, blue: 0.22),
+                Color(red: 0.12, green: 0.13, blue: 0.16)
+            ]
 
         let backdrop = NSHostingView(
             rootView: ZStack {
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.90, green: 0.92, blue: 0.95),
-                        Color(red: 0.78, green: 0.83, blue: 0.90),
-                        Color(red: 0.88, green: 0.86, blue: 0.84)
-                    ],
+                    colors: backdropColors,
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -183,7 +220,7 @@ enum PreviewRenderer {
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .aqua)
+        window.appearance = appearance
         window.contentView = canvas
         window.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.15))

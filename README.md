@@ -1,16 +1,27 @@
 <p align="center">
-  <img src="docs/icon.png" width="150" alt="I bat you App Icon" />
+  <img src="docs/icon.png" width="128" alt="I bat you app icon" />
 </p>
 
 <h1 align="center">I bat you</h1>
 
 <p align="center">
-  <b>Catch your MacBook's real battery culprits — with near-zero overhead.</b><br/>
-  <b>배터리 도둑, 딱 잡았다! Apple Silicon 맥북을 위한 초경량 전력·온도 모니터 & 다일간 앱 A/B 비교 도구</b>
+  <b>An ultra-lightweight macOS battery and power monitor that shows which apps drain your battery — about 0.1% CPU when only the menu bar is open.</b><br/>
+  <b>어떤 앱이 맥북 배터리를 쓰는지 알려 주는 초경량 전력 모니터. 메뉴바만 켜 둔 대기 상태에서 CPU 약 0.1%.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/mikle1134-lang/I-bat-you/releases/latest"><b>Download Latest macOS .dmg</b></a>
+  <a href="https://github.com/mikle1134-lang/I-bat-you/releases/latest"><img src="https://img.shields.io/github/v/release/mikle1134-lang/I-bat-you?label=release" alt="Latest release" /></a>
+  <a href="https://github.com/mikle1134-lang/I-bat-you/releases/latest"><img src="https://img.shields.io/badge/macOS-14%2B-000000" alt="macOS 14+" /></a>
+  <a href="https://github.com/mikle1134-lang/I-bat-you/releases/latest"><img src="https://img.shields.io/badge/Apple%20Silicon-arm64-0A7AFF" alt="Apple Silicon" /></a>
+  <a href="https://github.com/mikle1134-lang/I-bat-you/releases"><img src="https://img.shields.io/github/downloads/mikle1134-lang/I-bat-you/total" alt="Downloads" /></a>
+</p>
+
+<p align="center">
+  <img src="docs/hero_dashboard_popover_en.png" width="920" alt="I bat you dashboard and menu bar popover" />
+</p>
+
+<p align="center">
+  <a href="https://github.com/mikle1134-lang/I-bat-you/releases/latest"><b>Download the latest .dmg</b></a>
   &nbsp;·&nbsp;
   <a href="#english">English</a>
   &nbsp;·&nbsp;
@@ -23,40 +34,69 @@
 
 ## English
 
-**I bat you** is a native Swift 6 macOS utility built for Apple Silicon MacBooks. Most system monitors drain the very battery they measure — **I bat you** runs on Efficiency Cores in the background at **~0.1–0.2% CPU and ~15 MB RAM**, reading live `AppleSMC` (`PSTR` / `PDTR`) and `IOKit` sensors directly.
-
-### Screenshots
+**I bat you** is a native Swift 6 menu bar app for Apple Silicon MacBooks. It reads live system watts and battery temperature from the hardware, then shows which apps are responsible — without becoming one of them.
 
 <p align="center">
-  <img src="docs/1_menubar_popover_en.png" width="320" alt="Menu Bar Live Power & Temperature Popover" />
+  <img src="docs/dashboard_tour_en.gif" width="740" alt="Tour of the Overview, App Energy, and A/B Compare screens" />
+</p>
+
+### Features
+
+- **Live menu bar popover** — System power (W) and battery temperature (°C), a 15-minute power sparkline, and the top energy apps. On battery the popover shows Power and Temp; while charging it also shows Charge power.
+- **Dashboard** — Power and temperature charts with ranges from 15 minutes to 7 days, or a custom range.
+- **App energy inspector** — Breaks down energy by real apps, and rolls helpers, daemons, and `exec` processes into one summary row.
+- **Multi-day A/B comparison** — Use app A for a few days and app B for the next few, then compare hourly battery drain (`%/hr`), period energy share, average CPU, and average memory.
+- **Hardware telemetry** — Reads unaveraged system wattage from `AppleSMC` (`PSTR` / `PDTR`) and battery data from IOKit.
+- **English and 한국어** — Follows the macOS language, or switch instantly in `Health & Prefs → Preferences → Language`.
+- **Menu bar, Dock, and login** — The menu bar can show Watts + %, Watts + Temp, % only, or the icon only. Optional Hide Dock icon and Launch at Login.
+
+<p align="center">
+  <img src="docs/1_menubar_popover_en.png" width="280" alt="Menu bar popover in light mode" />
+  &nbsp;
+  <img src="docs/1_menubar_popover_en_dark.png" width="280" alt="Menu bar popover in dark mode" />
 </p>
 
 <p align="center">
-  <img src="docs/2_dashboard_overview_en.png" width="820" alt="Live Power Draw & Battery Temperature Dashboard" />
+  <img src="docs/hero_light_dark_en.png" width="920" alt="Dashboard overview in light and dark mode" />
 </p>
 
 <p align="center">
-  <img src="docs/5_app_comparison_en.png" width="820" alt="Multi-Day App A/B Battery Drain Comparison" />
+  <img src="docs/5_app_comparison_en.png" width="920" alt="Multi-day app A/B battery comparison" />
 </p>
 
-### Key Features
+<p align="center">
+  <img src="docs/10_settings_en.png" width="820" alt="Battery health and preferences, including language, Hide Dock icon, and Launch at Login" />
+</p>
 
-- **Live Menu Bar Power & Temp Popover**: Automatically switches between `Power · Temp` when on battery and `Charge · Power · Temp` when plugged in, with a 15-minute power sparkline and top active apps.
-- **Unfiltered Hardware Telemetry (`W` & `°C`)**: Reads real-time system wattage and battery pack temperature directly from `AppleSMC` and `IOKit` with hover tooltips.
-- **Multi-Day App A/B Comparison**: Use Browser A for 2 days and Browser B for the next 2 days — fairly compares **hourly battery drain (`% / hr`)**, period energy share, average CPU, and average RAM across multi-day sessions.
-- **Clean App Energy Inspector**: Focuses on real user applications while rolling background `exec` daemons and helpers into a single clean summary row.
-- **Ultra-Lightweight by Design**: Zero background SwiftUI re-renders when closed, batched SQLite WAL writes, and `~0.1–0.2%` idle CPU usage.
-- **Bilingual UI**: Supports **English** and **한국어** (auto-detected from macOS language, instant toggle in `Health & Prefs → Preferences → Language`).
+### Why it's light
 
-### Download & Install (macOS 14.0+)
+Measured on Apple Silicon with v1.2.1, menu bar only (popover and dashboard closed):
 
-1. Download **`I-bat-you-macOS.dmg`** from the **[Releases](https://github.com/mikle1134-lang/I-bat-you/releases/latest)** page.
-2. Open **`I-bat-you-macOS.dmg`** and drag **`I bat you`** into **`Applications`**.
-3. On first launch, if macOS shows an *"unidentified developer"* prompt:
-   - **Control-click (right-click) `I bat you` in `/Applications` → click `Open`**, or run:
-     ```bash
-     xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
-     ```
+| | |
+| --- | ---: |
+| Idle CPU | ~0.1% |
+| Memory (fresh launch) | ~18 MB |
+| Wakeups | ~0.5 / s |
+| Child processes | none |
+| Background benchmark | under 0.5% CPU |
+
+Background work uses `.background` QoS (Efficiency Cores on Apple Silicon). When the popover and dashboard are closed, those views are not kept rendering. Telemetry is flushed to a local SQLite database in batches.
+
+### Privacy
+
+All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The app does not make network requests.
+
+### Install (macOS 14.0+, Apple Silicon)
+
+1. Download **`I-bat-you-macOS.dmg`** from the **[latest release](https://github.com/mikle1134-lang/I-bat-you/releases/latest)**.
+2. Open the disk image and drag **I bat you** into **Applications**.
+3. The release is ad-hoc signed (not Developer ID / notarized). If macOS says the developer cannot be verified, **Control-click (right-click) `I bat you` in Applications and choose Open**.
+
+    Or, in Terminal:
+
+    ```bash
+    xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
+    ```
 
 ---
 
@@ -64,46 +104,72 @@
 
 ## 한국어
 
-**I bat you**는 Apple Silicon 맥북을 위해 네이티브 Swift 6로 설계된 초경량 실시간 전력·온도 모니터 및 다일간 앱 A/B 배터리 비교 도구입니다. 백그라운드 대기 시 **CPU 점유율 약 `0.1~0.2%`, 메모리 약 `15 MB`** 수준으로 동작해 배터리 측정 앱 자체가 배터리를 먹는 문제를 없앴습니다.
-
-### 미리보기
-
-<p align="center">
-  <img src="docs/1_menubar_popover.png" width="320" alt="메뉴바 실시간 전력 및 온도 팝업" />
-</p>
-
-<p align="center">
-  <img src="docs/2_dashboard_overview.png" width="820" alt="실시간 소비 전력 및 배터리 온도 대시보드" />
-</p>
-
-<p align="center">
-  <img src="docs/5_app_comparison.png" width="820" alt="다일간 앱 A/B 배터리 비교 화면" />
-</p>
+**I bat you**는 Apple Silicon 맥북을 위한 네이티브 Swift 6 메뉴바 앱입니다. 하드웨어에서 실시간 소비 전력과 배터리 온도를 읽고, 어떤 앱이 배터리를 쓰는지 보여 줍니다. 모니터 앱 자체가 배터리를 거의 먹지 않도록 만들었습니다.
 
 ### 주요 기능
 
-- **메뉴바 실시간 전력 · 온도 팝업**: 방전 시 `소비 전력 · 온도`, 충전 시 `충전 전력 · 소비 전력 · 온도` 자동 전환 및 최근 15분 전력 추이 그래프 제공
-- **실시간 무보정 전력(`W`) & 배터리 온도(`°C`) 차트**: `AppleSMC`(`PSTR`/`PDTR`) 및 `IOKit` 하드웨어 센서를 직접 읽어 지연 없이 표시
-- **다일간 앱 A/B 비교**: 며칠간 앱 A만 쓰고 다음 며칠간 앱 B만 쓰면서 **시간당 배터리 소모율(`%/시간`)**, 기간 내 비중, 평균 CPU, 평균 메모리를 공정하게 1:1 비교
-- **깔끔한 앱별 배터리 비중 분석**: 실제 사용자 응용프로그램 위주로 정리하고, 자잘한 백그라운드 프로세스는 하단 합계 1줄로 묶어 직관적으로 표시
-- **한국어 / 영어 즉시 전환**: 시스템 언어 자동 감지 및 `배터리 상세 & 설정 → 환경설정 → 언어`에서 `한국어` / `English` 실시간 전환 지원
+- **메뉴바 팝오버** — 시스템 전력(`W`)과 배터리 온도(`°C`), 최근 15분 전력 그래프, 상위 전력 앱. 방전 중에는 소비 전력과 온도, 충전 중에는 충전 전력 칸이 추가됩니다.
+- **대시보드** — 15분부터 7일까지, 또는 직접 고른 구간의 전력·온도 차트.
+- **앱별 전력 분석** — 실제 앱 위주로 정리하고, 헬퍼·데몬·`exec` 프로세스는 하단 합계 한 줄로 묶습니다.
+- **다일간 앱 A/B 비교** — 며칠은 앱 A, 다음 며칠은 앱 B를 쓰면서 시간당 배터리 소모(`%/시간`), 기간 내 전력 비중, 평균 CPU, 평균 메모리를 비교합니다.
+- **하드웨어 센서** — `AppleSMC`(`PSTR` / `PDTR`)에서 보정하지 않은 시스템 전력과, IOKit에서 배터리 정보를 직접 읽습니다.
+- **한국어 / English** — 시스템 언어를 따르거나, `배터리 상세 & 설정 → 환경설정 → 언어`에서 바로 바꿀 수 있습니다.
+- **메뉴바, Dock, 로그인** — 메뉴바 표시는 전력+잔량, 전력+온도, 잔량만, 아이콘만 중 선택할 수 있습니다. Dock 아이콘 숨기기와 로그인 시 시작도 지원합니다.
 
-### 다운로드 및 설치 방법 (일반 사용자용)
+<p align="center">
+  <img src="docs/1_menubar_popover.png" width="280" alt="라이트 모드 메뉴바 팝오버" />
+  &nbsp;
+  <img src="docs/1_menubar_popover_dark.png" width="280" alt="다크 모드 메뉴바 팝오버" />
+</p>
 
-1. 오른쪽 **[Releases](https://github.com/mikle1134-lang/I-bat-you/releases/latest)** 페이지에서 최신 **`I-bat-you-macOS.dmg`** 파일을 다운로드합니다.
-2. 다운로드한 **`I-bat-you-macOS.dmg`**를 더블클릭해 연 뒤, **`I bat you`** 아이콘을 옆의 **`Applications`** 폴더로 드래그해 넣습니다.
-3. 처음 실행할 때 *"확인되지 않은 개발자"* 안내가 뜨면:
-   - **`응용 프로그램` 폴더에서 `I bat you` 우클릭(Control+클릭) → `열기`**를 누르거나,
-   - 터미널에서 아래 한 줄을 실행하면 바로 열립니다:
-     ```bash
-     xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
-     ```
+<p align="center">
+  <img src="docs/2_dashboard_overview.png" width="920" alt="대시보드 개요 (라이트 모드)" />
+</p>
+
+<p align="center">
+  <img src="docs/5_app_comparison.png" width="920" alt="다일간 앱 A/B 배터리 비교" />
+</p>
+
+<p align="center">
+  <img src="docs/10_settings.png" width="820" alt="배터리 상세와 환경설정 (언어, Dock 아이콘 숨기기, 로그인 시 시작)" />
+</p>
+
+### 왜 가벼운가
+
+Apple Silicon, v1.2.1, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
+
+| | |
+| --- | ---: |
+| 대기 CPU | 약 0.1% |
+| 메모리 (첫 실행) | 약 18 MB |
+| 웨이크업 | 초당 약 0.5회 |
+| 자식 프로세스 | 없음 |
+| 백그라운드 벤치마크 | CPU 0.5% 미만 |
+
+백그라운드 작업은 `.background` QoS(Apple Silicon에서는 효율 코어)로 돌아갑니다. 팝오버와 대시보드를 닫으면 해당 화면은 계속 그리지 않습니다. 기록은 로컬 SQLite에 모아서 저장합니다.
+
+### 개인정보
+
+모든 측정값은 맥 안의 `~/Library/Application Support/IBatYou/`에만 저장됩니다. 이 앱은 네트워크 요청을 하지 않습니다.
+
+### 설치 (macOS 14.0 이상, Apple Silicon)
+
+1. **[최신 릴리스](https://github.com/mikle1134-lang/I-bat-you/releases/latest)**에서 **`I-bat-you-macOS.dmg`**를 받습니다.
+2. 디스크 이미지를 연 뒤 **I bat you**를 **응용 프로그램** 폴더로 드래그합니다.
+3. 이 릴리스는 임시 서명(Ad-hoc)이라 Developer ID / 공증이 없습니다. *"확인되지 않은 개발자"*가 뜨면 **응용 프로그램에서 `I bat you`를 우클릭(Control+클릭)한 다음 `열기`**를 누르세요.
+
+    또는 터미널에서:
+
+    ```bash
+    xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
+    ```
 
 ---
 
-## Build from Source
+## Build from source / 소스에서 빌드
 
-Requires macOS 14.0+ (Apple Silicon recommended) and Swift 6.0+.
+Requires macOS 14.0+ (Apple Silicon) and Swift 6.0+.  
+macOS 14.0 이상(Apple Silicon)과 Swift 6.0+가 필요합니다.
 
 ```bash
 git clone https://github.com/mikle1134-lang/I-bat-you.git
