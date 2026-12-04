@@ -23,6 +23,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
     private var db: OpaquePointer?
     private var cachedInsertBatteryStmt: OpaquePointer?
     private var cachedInsertAppStmt: OpaquePointer?
+    private var cachedUpsertBucketStmt: OpaquePointer?
     public let path: String
 
     /// Default persistent database path inside `~/Library/Application Support/IBatYou/telemetry.sqlite`.
@@ -60,6 +61,10 @@ public final class TelemetryDatabase: @unchecked Sendable {
         if let stmt = cachedInsertAppStmt {
             sqlite3_finalize(stmt)
             cachedInsertAppStmt = nil
+        }
+        if let stmt = cachedUpsertBucketStmt {
+            sqlite3_finalize(stmt)
+            cachedUpsertBucketStmt = nil
         }
         if let db {
             sqlite3_exec(db, "PRAGMA optimize;", nil, nil, nil)
@@ -124,6 +129,29 @@ public final class TelemetryDatabase: @unchecked Sendable {
         CREATE INDEX IF NOT EXISTS idx_app_samples_bundle_ts ON app_samples(bundle_id, timestamp);
         CREATE INDEX IF NOT EXISTS idx_app_samples_ts_energy ON app_samples(timestamp, bundle_id, estimated_energy_wh);
 
+        -- v1.3.0: per-process energy for background/system/terminal processes, aggregated into
+        -- 10-minute buckets (one row per bucket+process) instead of one row per sample tick.
+        CREATE TABLE IF NOT EXISTS process_buckets (
+            bucket_ts REAL NOT NULL,
+            bundle_id TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            bundle_path TEXT,
+            sample_count INTEGER NOT NULL,
+            cpu_pct_sum REAL NOT NULL,
+            cpu_pct_peak REAL NOT NULL,
+            cpu_time_s REAL NOT NULL,
+            mem_sum REAL NOT NULL,
+            mem_peak INTEGER NOT NULL,
+            disk_read INTEGER NOT NULL,
+            disk_write INTEGER NOT NULL,
+            wakeups INTEGER NOT NULL,
+            impact_sum REAL NOT NULL,
+            power_sum REAL NOT NULL,
+            power_peak REAL NOT NULL,
+            energy_wh REAL NOT NULL,
+            PRIMARY KEY (bucket_ts, bundle_id)
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS tracked_apps (
             bundle_id TEXT PRIMARY KEY,
             display_name TEXT NOT NULL,
@@ -137,8 +165,8 @@ public final class TelemetryDatabase: @unchecked Sendable {
 
     /// Flushes multiple buffered battery + app samples inside ONE single SQLite transaction,
     /// slashing background SSD/WAL disk wakeups by ~90%.
-    public func insertBatch(batteries: [BatterySnapshot], appSamples: [AppSample]) throws {
-        if batteries.isEmpty && appSamples.isEmpty { return }
+    public func insertBatch(batteries: [BatterySnapshot], appSamples: [AppSample], processBuckets: [ProcessBucketDelta] = []) throws {
+        if batteries.isEmpty && appSamples.isEmpty && processBuckets.isEmpty { return }
         lock.lock()
         defer { lock.unlock() }
 
@@ -149,6 +177,9 @@ public final class TelemetryDatabase: @unchecked Sendable {
             }
             if !appSamples.isEmpty {
                 try insertAppsUnlocked(appSamples)
+            }
+            if !processBuckets.isEmpty {
+                try upsertProcessBucketsUnlocked(processBuckets)
             }
             try executeUnlocked("COMMIT;")
         } catch {
@@ -652,6 +683,174 @@ public final class TelemetryDatabase: @unchecked Sendable {
         return results
     }
 
+    // MARK: - Per-process buckets (background / system / terminal processes)
+
+    public func upsertProcessBuckets(_ deltas: [ProcessBucketDelta]) throws {
+        guard !deltas.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        try executeUnlocked("BEGIN IMMEDIATE;")
+        do {
+            try upsertProcessBucketsUnlocked(deltas)
+            try executeUnlocked("COMMIT;")
+        } catch {
+            try? executeUnlocked("ROLLBACK;")
+            throw error
+        }
+    }
+
+    private func upsertProcessBucketsUnlocked(_ deltas: [ProcessBucketDelta]) throws {
+        let stmt: OpaquePointer
+        if let cached = cachedUpsertBucketStmt {
+            stmt = cached
+        } else {
+            let prepared = try prepare("""
+            INSERT INTO process_buckets (
+                bucket_ts, bundle_id, app_name, bundle_path, sample_count, cpu_pct_sum, cpu_pct_peak,
+                cpu_time_s, mem_sum, mem_peak, disk_read, disk_write, wakeups, impact_sum,
+                power_sum, power_peak, energy_wh
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(bucket_ts, bundle_id) DO UPDATE SET
+                app_name = excluded.app_name,
+                bundle_path = COALESCE(excluded.bundle_path, process_buckets.bundle_path),
+                sample_count = process_buckets.sample_count + excluded.sample_count,
+                cpu_pct_sum = process_buckets.cpu_pct_sum + excluded.cpu_pct_sum,
+                cpu_pct_peak = MAX(process_buckets.cpu_pct_peak, excluded.cpu_pct_peak),
+                cpu_time_s = process_buckets.cpu_time_s + excluded.cpu_time_s,
+                mem_sum = process_buckets.mem_sum + excluded.mem_sum,
+                mem_peak = MAX(process_buckets.mem_peak, excluded.mem_peak),
+                disk_read = process_buckets.disk_read + excluded.disk_read,
+                disk_write = process_buckets.disk_write + excluded.disk_write,
+                wakeups = process_buckets.wakeups + excluded.wakeups,
+                impact_sum = process_buckets.impact_sum + excluded.impact_sum,
+                power_sum = process_buckets.power_sum + excluded.power_sum,
+                power_peak = MAX(process_buckets.power_peak, excluded.power_peak),
+                energy_wh = process_buckets.energy_wh + excluded.energy_wh;
+            """)
+            cachedUpsertBucketStmt = prepared
+            stmt = prepared
+        }
+        for d in deltas {
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+            sqlite3_bind_double(stmt, 1, d.bucketStart)
+            sqlite3_bind_text(stmt, 2, d.bundleID, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 3, d.appName, -1, SQLITE_TRANSIENT)
+            if let bp = d.bundlePath {
+                sqlite3_bind_text(stmt, 4, bp, -1, SQLITE_TRANSIENT)
+            } else {
+                sqlite3_bind_null(stmt, 4)
+            }
+            sqlite3_bind_int64(stmt, 5, Int64(d.sampleCount))
+            sqlite3_bind_double(stmt, 6, d.cpuPercentSum)
+            sqlite3_bind_double(stmt, 7, d.cpuPercentPeak)
+            sqlite3_bind_double(stmt, 8, d.cpuTimeSeconds)
+            sqlite3_bind_double(stmt, 9, d.memoryBytesSum)
+            sqlite3_bind_int64(stmt, 10, Int64(bitPattern: d.memoryBytesPeak))
+            sqlite3_bind_int64(stmt, 11, Int64(bitPattern: d.diskReadBytes))
+            sqlite3_bind_int64(stmt, 12, Int64(bitPattern: d.diskWriteBytes))
+            sqlite3_bind_int64(stmt, 13, Int64(bitPattern: d.wakeups))
+            sqlite3_bind_double(stmt, 14, d.energyImpactSum)
+            sqlite3_bind_double(stmt, 15, d.powerWSum)
+            sqlite3_bind_double(stmt, 16, d.powerWPeak)
+            sqlite3_bind_double(stmt, 17, d.energyWh)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw TelemetryDatabaseError.executeFailed(lastErrorMessage())
+            }
+        }
+    }
+
+    /// Per-process summaries over the buckets overlapping `[start, end]` (bucket granularity: 10 minutes).
+    public func fetchProcessBucketSummaries(from start: Date, to end: Date, samplingIntervalSeconds: Double) throws -> [AppPeriodSummary] {
+        lock.lock()
+        defer { lock.unlock() }
+        let stmt = try prepare("""
+        SELECT bundle_id, MAX(app_name), MAX(bundle_path), SUM(sample_count), SUM(cpu_pct_sum), MAX(cpu_pct_peak),
+               SUM(cpu_time_s), SUM(mem_sum), MAX(mem_peak), SUM(disk_read), SUM(disk_write), SUM(wakeups),
+               SUM(impact_sum), SUM(power_sum), MAX(power_peak), SUM(energy_wh)
+        FROM process_buckets
+        WHERE bucket_ts >= ? AND bucket_ts <= ?
+        GROUP BY bundle_id
+        ORDER BY SUM(energy_wh) DESC;
+        """)
+        defer { sqlite3_finalize(stmt) }
+        let startTs = (start.timeIntervalSince1970 / ProcessBucketDelta.bucketSeconds).rounded(.down) * ProcessBucketDelta.bucketSeconds
+        sqlite3_bind_double(stmt, 1, startTs)
+        sqlite3_bind_double(stmt, 2, end.timeIntervalSince1970)
+        var out: [AppPeriodSummary] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let bundleID = columnString(stmt, 0) ?? ""
+            let count = max(1, Int(sqlite3_column_int64(stmt, 3)))
+            let n = Double(count)
+            out.append(
+                AppPeriodSummary(
+                    bundleID: bundleID,
+                    appName: columnString(stmt, 1) ?? bundleID,
+                    bundlePath: columnString(stmt, 2),
+                    isTracked: false,
+                    sampleCount: count,
+                    activeDurationSeconds: n * samplingIntervalSeconds,
+                    avgCPUPercent: sqlite3_column_double(stmt, 4) / n,
+                    peakCPUPercent: sqlite3_column_double(stmt, 5),
+                    totalCPUTimeSeconds: sqlite3_column_double(stmt, 6),
+                    avgMemoryBytes: UInt64(max(0, sqlite3_column_double(stmt, 7) / n)),
+                    peakMemoryBytes: UInt64(max(0, sqlite3_column_int64(stmt, 8))),
+                    totalDiskReadBytes: UInt64(max(0, sqlite3_column_int64(stmt, 9))),
+                    totalDiskWriteBytes: UInt64(max(0, sqlite3_column_int64(stmt, 10))),
+                    totalWakeups: UInt64(max(0, sqlite3_column_int64(stmt, 11))),
+                    avgEnergyImpact: sqlite3_column_double(stmt, 12) / n,
+                    totalEnergyImpact: sqlite3_column_double(stmt, 12),
+                    avgPowerW: sqlite3_column_double(stmt, 13) / n,
+                    peakPowerW: sqlite3_column_double(stmt, 14),
+                    totalEnergyWh: sqlite3_column_double(stmt, 15)
+                )
+            )
+        }
+        return out
+    }
+
+    /// One point per 10-minute bucket for a single background process (timeline chart).
+    public func fetchProcessBucketSeries(bundleID: String, from start: Date, to end: Date) throws -> [AppSample] {
+        lock.lock()
+        defer { lock.unlock() }
+        let stmt = try prepare("""
+        SELECT bucket_ts, app_name, bundle_path, sample_count, cpu_pct_sum, cpu_time_s, mem_sum,
+               disk_read, disk_write, wakeups, impact_sum, power_sum, energy_wh
+        FROM process_buckets
+        WHERE bundle_id = ? AND bucket_ts >= ? AND bucket_ts <= ?
+        ORDER BY bucket_ts ASC;
+        """)
+        defer { sqlite3_finalize(stmt) }
+        let startTs = (start.timeIntervalSince1970 / ProcessBucketDelta.bucketSeconds).rounded(.down) * ProcessBucketDelta.bucketSeconds
+        sqlite3_bind_text(stmt, 1, bundleID, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_double(stmt, 2, startTs)
+        sqlite3_bind_double(stmt, 3, end.timeIntervalSince1970)
+        var out: [AppSample] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let n = Double(max(1, sqlite3_column_int64(stmt, 3)))
+            out.append(
+                AppSample(
+                    timestamp: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 0) + ProcessBucketDelta.bucketSeconds / 2),
+                    bundleID: bundleID,
+                    appName: columnString(stmt, 1) ?? bundleID,
+                    bundlePath: columnString(stmt, 2),
+                    processCount: 1,
+                    cpuPercent: sqlite3_column_double(stmt, 4) / n,
+                    cpuTimeDeltaSeconds: sqlite3_column_double(stmt, 5),
+                    memoryBytes: UInt64(max(0, sqlite3_column_double(stmt, 6) / n)),
+                    diskReadBytesDelta: UInt64(max(0, sqlite3_column_int64(stmt, 7))),
+                    diskWriteBytesDelta: UInt64(max(0, sqlite3_column_int64(stmt, 8))),
+                    wakeupsDelta: UInt64(max(0, sqlite3_column_int64(stmt, 9))),
+                    energyImpact: sqlite3_column_double(stmt, 10) / n,
+                    estimatedPowerW: sqlite3_column_double(stmt, 11) / n,
+                    estimatedEnergyWh: sqlite3_column_double(stmt, 12),
+                    usedHardwareEnergy: true
+                )
+            )
+        }
+        return out
+    }
+
     // MARK: - Maintenance & Export
 
     public func pruneOldData(olderThanDays days: Int, now: Date = Date()) throws {
@@ -660,8 +859,8 @@ public final class TelemetryDatabase: @unchecked Sendable {
         defer { lock.unlock() }
 
         let cutoff = now.addingTimeInterval(-Double(days) * 86_400.0).timeIntervalSince1970
-        for table in ["battery_samples", "app_samples"] {
-            let stmt = try prepare("DELETE FROM \(table) WHERE timestamp < ?;")
+        for (table, column) in [("battery_samples", "timestamp"), ("app_samples", "timestamp"), ("process_buckets", "bucket_ts")] {
+            let stmt = try prepare("DELETE FROM \(table) WHERE \(column) < ?;")
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_double(stmt, 1, cutoff)
             guard sqlite3_step(stmt) == SQLITE_DONE else {
@@ -673,7 +872,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
     public func clearAllHistory() throws {
         lock.lock()
         defer { lock.unlock() }
-        try executeUnlocked("DELETE FROM battery_samples; DELETE FROM app_samples;")
+        try executeUnlocked("DELETE FROM battery_samples; DELETE FROM app_samples; DELETE FROM process_buckets;")
     }
 
     /// Fast index-backed sum of all `estimated_energy_wh` across all apps in `[start, end]`,

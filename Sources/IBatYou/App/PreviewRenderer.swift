@@ -18,6 +18,13 @@ enum PreviewRenderer {
         let vm = MonitorViewModel(demoMode: true)
         vm.overviewRange = .last30Minutes
         vm.appInspectorRange = .last24Hours
+        do {
+            let dump = vm.appSummaries.map { r -> String in
+                let info = vm.categoryInfo(for: r)
+                return "\(vm.displayName(for: r))\t\(info.label(in: .korean))\t\(vm.processDescription(for: r))\t\(String(format: "%.3f", r.totalEnergyWh * 1000))mWh"
+            }.joined(separator: "\n")
+            try dump.write(to: dirURL.appendingPathComponent("demo_rows.tsv"), atomically: true, encoding: .utf8)
+        } catch { }
 
         // 1. Menu bar popover rendered through the exact GlassPopoverHostView AppKit container
         // on a light wallpaper backdrop (matching Light Mode!) to verify 4 corners & bottom clearance.
@@ -249,6 +256,40 @@ enum PreviewRenderer {
             throw NSError(domain: "PreviewRenderer", code: 2, userInfo: nil)
         }
         try png.write(to: url)
+    }
+
+    /// Dev-only: renders the App Energy screen from LIVE telemetry (run with a throwaway HOME).
+    static func renderLiveApps(to outputDirectory: String, warmupSeconds: Double) throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        let dirURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
+        try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        let vm = MonitorViewModel(demoMode: false)
+        vm.appInspectorRange = .last15Minutes
+        vm.activeSectionName = "apps"
+        vm.isDashboardVisible = true
+        RunLoop.main.run(until: Date().addingTimeInterval(warmupSeconds))
+        vm.refreshAppInspectorAnalytics()
+        RunLoop.main.run(until: Date().addingTimeInterval(2.0))
+        try renderView(
+            DashboardView(vm: vm, initialSection: .apps, flatSnapshotLayout: true),
+            size: CGSize(width: 940, height: 640),
+            to: dirURL.appendingPathComponent("live_app_inspector_940x640.png"),
+            lightMode: true
+        )
+        try renderView(
+            DashboardView(vm: vm, initialSection: .apps, flatSnapshotLayout: true),
+            size: CGSize(width: 1180, height: 1400),
+            to: dirURL.appendingPathComponent("live_app_inspector_tall.png"),
+            lightMode: true
+        )
+        let dump = vm.appSummaries.map { s -> String in
+            let info = vm.categoryInfo(for: s)
+            return "\(vm.displayName(for: s))\t\(info.label(in: .korean))\t\(vm.processDescription(for: s))\t\(String(format: "%.3f", s.totalEnergyWh * 1000))mWh"
+        }.joined(separator: "\n")
+        try dump.write(to: dirURL.appendingPathComponent("live_rows.tsv"), atomically: true, encoding: .utf8)
+        let b = vm.displayBrightness.map { String(format: "%.2f", $0) } ?? "nil"
+        print("LIVE brightness=\(b) onBattery=\(!(vm.currentBattery?.isPluggedIn ?? true)) rows=\(vm.appSummaries.count)")
     }
 
     private static func renderView<V: View>(_ view: V, size: CGSize, to url: URL, lightMode: Bool = false) throws {

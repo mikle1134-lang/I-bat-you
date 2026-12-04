@@ -506,7 +506,9 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let hostingController = NSHostingController(rootView: DashboardView(vm: viewModel))
+        // Dev-only: `--measure-states N --measure-section apps` measures the App Energy list instead of Overview.
+        let measureApps = CommandLine.arguments.contains("--measure-section") && CommandLine.arguments.contains("apps")
+        let hostingController = NSHostingController(rootView: DashboardView(vm: viewModel, initialSection: measureApps ? .apps : .overview))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 740),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -566,6 +568,19 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
 enum IBatYouMain {
     static func main() {
         let args = CommandLine.arguments
+        if let idx = args.firstIndex(of: "--render-live-apps") {
+            let outDir = (idx + 1 < args.count) ? args[idx + 1] : "build/live-previews"
+            let secs = (idx + 2 < args.count ? Double(args[idx + 2]) : nil) ?? 40
+            MainActor.assumeIsolated {
+                do {
+                    try PreviewRenderer.renderLiveApps(to: outDir, warmupSeconds: secs)
+                    exit(0)
+                } catch {
+                    fputs("Live render failed: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+        }
         if let idx = args.firstIndex(of: "--render-previews") {
             let outDir = (idx + 1 < args.count) ? args[idx + 1] : "build/previews"
             MainActor.assumeIsolated {

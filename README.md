@@ -44,11 +44,16 @@
 
 - **Live menu bar popover** — System power (W) and battery temperature (°C), a 15-minute power sparkline, and the top energy apps. On battery the popover shows Power and Temp; while charging it also shows Charge power.
 - **Dashboard** — Power and temperature charts with ranges from 15 minutes to 7 days, or a custom range.
-- **App energy inspector** — Breaks down energy by real apps, and rolls helpers, daemons, and `exec` processes into one summary row.
+- **App energy inspector** — Every app and system process gets its own row, with a plain-language English or Korean description (about 150 macOS processes). Newly installed apps are auto-categorized (Browser, Built-in apps, Chat, Developer tools, System, and others); right-click a row to change the category. Helper processes are grouped as “<App>'s helper process.”
+- **High-brightness notice** — While on battery, a banner appears at the top when built-in screen brightness is 75% or higher.
 - **Multi-day A/B comparison** — Use app A for a few days and app B for the next few, then compare hourly battery drain (`%/hr`), period energy share, average CPU, and average memory.
 - **Hardware telemetry** — Reads unaveraged system wattage from `AppleSMC` (`PSTR` / `PDTR`) and battery data from IOKit.
 - **English and 한국어** — Follows the macOS language, or switch instantly in `Health & Prefs → Preferences → Language`.
 - **Menu bar, Dock, and login** — The menu bar can show Watts + %, Watts + Temp, % only, or the icon only. Optional Hide Dock icon and Launch at Login.
+
+<p align="center">
+  <img src="docs/3_app_inspector_en.png" width="920" alt="App Energy: per-process rows with categories, descriptions, and a high-brightness notice" />
+</p>
 
 <p align="center">
   <img src="docs/1_menubar_popover_en.png" width="280" alt="Menu bar popover in light mode" />
@@ -70,7 +75,7 @@
 
 ### Why it's light
 
-Measured on Apple Silicon with v1.2.1, menu bar only (popover and dashboard closed):
+Measured on Apple Silicon with v1.3.0, menu bar only (popover and dashboard closed):
 
 | | |
 | --- | ---: |
@@ -110,11 +115,16 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 
 - **메뉴바 팝오버** — 시스템 전력(`W`)과 배터리 온도(`°C`), 최근 15분 전력 그래프, 상위 전력 앱. 방전 중에는 소비 전력과 온도, 충전 중에는 충전 전력 칸이 추가됩니다.
 - **대시보드** — 15분부터 7일까지, 또는 직접 고른 구간의 전력·온도 차트.
-- **앱별 전력 분석** — 실제 앱 위주로 정리하고, 헬퍼·데몬·`exec` 프로세스는 하단 합계 한 줄로 묶습니다.
+- **앱별 전력 분석** — 모든 앱과 시스템 프로세스가 각자 한 줄로 나오고, 쉬운 한국어/영어 설명(약 150개 macOS 프로세스)이 붙습니다. 새로 설치한 앱도 자동으로 분류되며(브라우저, 기본 앱, 채팅, 개발 도구, 시스템 등), 우클릭으로 카테고리를 바꿀 수 있습니다. 앱 보조 프로세스는 “<앱>의 보조 프로세스”로 묶입니다.
+- **화면 밝기 알림** — 배터리 사용 중 내장 화면 밝기가 75% 이상이면 상단에 알림이 표시됩니다.
 - **다일간 앱 A/B 비교** — 며칠은 앱 A, 다음 며칠은 앱 B를 쓰면서 시간당 배터리 소모(`%/시간`), 기간 내 전력 비중, 평균 CPU, 평균 메모리를 비교합니다.
 - **하드웨어 센서** — `AppleSMC`(`PSTR` / `PDTR`)에서 보정하지 않은 시스템 전력과, IOKit에서 배터리 정보를 직접 읽습니다.
 - **한국어 / English** — 시스템 언어를 따르거나, `배터리 상세 & 설정 → 환경설정 → 언어`에서 바로 바꿀 수 있습니다.
 - **메뉴바, Dock, 로그인** — 메뉴바 표시는 전력+잔량, 전력+온도, 잔량만, 아이콘만 중 선택할 수 있습니다. Dock 아이콘 숨기기와 로그인 시 시작도 지원합니다.
+
+<p align="center">
+  <img src="docs/3_app_inspector.png" width="920" alt="앱 에너지 추적: 프로세스별 행, 분류·설명, 화면 밝기 알림" />
+</p>
 
 <p align="center">
   <img src="docs/1_menubar_popover.png" width="280" alt="라이트 모드 메뉴바 팝오버" />
@@ -136,7 +146,7 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 
 ### 왜 가벼운가
 
-Apple Silicon, v1.2.1, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
+Apple Silicon, v1.3.0, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
 
 | | |
 | --- | ---: |

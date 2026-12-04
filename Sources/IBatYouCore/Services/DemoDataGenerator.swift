@@ -3,6 +3,50 @@ import Foundation
 /// Generates realistic battery & per-app energy telemetry for live UI previews and `--demo` mode.
 /// Always populates an in-memory database so real user telemetry is never polluted.
 public enum DemoDataGenerator {
+    /// Background / system / terminal processes, written the same way the live app does it:
+    /// one hidden `system.exec.total` sample per tick + per-process 10-minute buckets.
+    static func populateDemoSystemProcesses(_ db: TelemetryDatabase, start: Date, totalMinutes: Int) throws {
+        let procs: [(id: String, name: String, path: String?, w: Double, cpu: Double, memMB: Double)] = [
+            ("process.com.compresso", "com.compresso", "/Users/demo/Library/Application Support/CompressO/com.compresso", 2.0, 14.0, 220),
+            ("process.com.google.Chrome.helper", "com.google.Chrome.helper", "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper", 0.18, 1.6, 140),
+            ("process.WindowServer", "WindowServer", "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer", 0.95, 9.5, 410),
+            ("process.mds_stores", "mds_stores", "/System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Support/mds_stores", 0.42, 4.1, 120),
+            ("process.intelligencetasksd", "intelligencetasksd", "/System/Library/PrivateFrameworks/IntelligencePlatformCore.framework/intelligencetasksd", 0.31, 2.8, 95),
+            ("process.photoanalysisd", "photoanalysisd", "/usr/libexec/photoanalysisd", 0.27, 2.2, 260),
+            ("process.node", "node", "/opt/homebrew/bin/node", 0.22, 2.0, 180),
+            ("com.apple.controlcenter", "제어 센터", "/System/Library/CoreServices/ControlCenter.app", 0.12, 1.1, 70),
+            ("process.corespotlightd", "corespotlightd", "/System/Library/Frameworks/CoreSpotlight.framework/corespotlightd", 0.09, 0.8, 40),
+            ("process.searchpartyd", "searchpartyd", "/usr/libexec/searchpartyd", 0.05, 0.4, 30),
+            ("process.zsh", "zsh", "/bin/zsh", 0.02, 0.2, 6),
+            ("process.cfprefsd", "cfprefsd", "/usr/sbin/cfprefsd", 0.004, 0.05, 8)
+        ]
+        var acc = ProcessBucketAccumulator(maxRowsPerFlush: 40)
+        var rollups: [AppSample] = []
+        for step in 0...totalMinutes {
+            let t = start.addingTimeInterval(Double(step) * 60.0)
+            var sumW = 0.0
+            for (i, p) in procs.enumerated() {
+                let jitter = 1.0 + 0.3 * sin(Double(step + i * 5) * 0.4)
+                let w = p.w * jitter
+                sumW += w
+                acc.add(AppSample(
+                    timestamp: t, bundleID: p.id, appName: p.name, bundlePath: p.path, processCount: 1,
+                    cpuPercent: p.cpu * jitter, cpuTimeDeltaSeconds: p.cpu * jitter * 0.6,
+                    memoryBytes: UInt64(p.memMB * 1_048_576), diskReadBytesDelta: 0, diskWriteBytesDelta: 0,
+                    wakeupsDelta: 30, energyImpact: p.cpu * jitter, estimatedPowerW: w,
+                    estimatedEnergyWh: w * 60.0 / 3600.0, usedHardwareEnergy: true
+                ))
+            }
+            rollups.append(AppSample(
+                timestamp: t, bundleID: AppClassification.systemRollupBundleID, appName: AppClassification.systemRollupDisplayName,
+                bundlePath: nil, processCount: procs.count, cpuPercent: 20, cpuTimeDeltaSeconds: 12,
+                memoryBytes: 1_200 * 1_048_576, diskReadBytesDelta: 0, diskWriteBytesDelta: 0, wakeupsDelta: 300,
+                energyImpact: 20, estimatedPowerW: sumW, estimatedEnergyWh: sumW * 60.0 / 3600.0, usedHardwareEnergy: true
+            ))
+        }
+        try db.insertBatch(batteries: [], appSamples: rollups, processBuckets: acc.drain())
+    }
+
     public static func populateDemoDatabase(_ db: TelemetryDatabase, now: Date = Date()) throws -> BatterySnapshot {
         let totalMinutes = 120
         let start = now.addingTimeInterval(-Double(totalMinutes) * 60)
@@ -13,7 +57,7 @@ public enum DemoDataGenerator {
             ("com.tinyspeck.slackmacgap", "Slack", "/Applications/Slack.app", 11.5, 920, 1.7, true),
             ("com.apple.Safari", "Safari", "/Applications/Safari.app", 9.0, 760, 1.3, false),
             ("com.spotify.client", "Spotify", "/Applications/Spotify.app", 5.5, 410, 0.8, false),
-            ("process.photoanalysisd", "photoanalysisd", "/usr/libexec/photoanalysisd", 8.0, 260, 1.2, false),
+            ("process.com.compresso", "com.compresso", "/Users/demo/Library/Application Support/CompressO/com.compresso", 14.0, 220, 2.0, false),
             ("com.apple.Terminal", "Terminal", "/System/Applications/Utilities/Terminal.app", 4.0, 180, 0.6, false)
         ]
 
@@ -109,6 +153,7 @@ public enum DemoDataGenerator {
         }
 
         try db.insertAppSamples(appSamplesBatch)
+        try populateDemoSystemProcesses(db, start: start, totalMinutes: totalMinutes)
 
         // Also seed a multi-day A/B Browser Experiment history:
         //   Days -4 .. -2 (Chrome-only period, ~12 hours of active browsing across 2 days)

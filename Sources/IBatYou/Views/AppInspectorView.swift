@@ -102,34 +102,77 @@ private struct AppDetailStaticChart: View, Equatable {
     }
 }
 
+/// Small rounded category label (e.g. `브라우저`, `기본 · 생산성`, `시스템`).
+struct CategoryChip: View, Equatable {
+    let text: String
+    let tint: Color
+    let isManual: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if isManual {
+                Image(systemName: "pin.fill").font(.system(size: 7.5, weight: .bold))
+            }
+            Text(text)
+        }
+        .font(.system(size: 10.5, weight: .semibold))
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(tint.opacity(0.13), in: Capsule())
+        .fixedSize()
+    }
+}
+
 /// Clean, uncluttered Equatable row view inside `LazyVStack` (120fps ProMotion scroll-safe, zero GeometryReader).
 private struct AppRankingRowView: View, Equatable {
     let summary: AppPeriodSummary
     let displayTitle: String
+    let categoryLabel: String
+    let category: AppCategory
+    let isManualCategory: Bool
+    let detail: String
     let icon: NSImage
     let isSelected: Bool
     let ratio: Double
     let totalAllAppsWh: Double
+    let language: AppLanguage
     let onSelect: () -> Void
+    let onSetCategory: (AppCategory?) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.summary == rhs.summary
             && lhs.displayTitle == rhs.displayTitle
+            && lhs.categoryLabel == rhs.categoryLabel
+            && lhs.isManualCategory == rhs.isManualCategory
+            && lhs.detail == rhs.detail
             && lhs.isSelected == rhs.isSelected
             && Int(lhs.ratio * 1000) == Int(rhs.ratio * 1000)
             && Int(lhs.totalAllAppsWh * 10000) == Int(rhs.totalAllAppsWh * 10000)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 10) {
                 Image(nsImage: icon)
                     .resizable()
                     .frame(width: 26, height: 26)
 
-                Text(displayTitle)
-                    .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        // Long process names (e.g. `BackgroundShortcutRunner`) wrap instead of truncating.
+                        Text(displayTitle)
+                            .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
+                        CategoryChip(text: categoryLabel, tint: AppTheme.categoryTint(category), isManual: isManualCategory)
+                    }
+                    Text(detail)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 Spacer(minLength: 6)
 
@@ -162,6 +205,47 @@ private struct AppRankingRowView: View, Equatable {
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture(perform: onSelect)
+        .contextMenu {
+            Menu(language == .english ? "Change Category" : "분류 변경") {
+                ForEach(AppCategory.allCases) { c in
+                    Button(c.title(in: language)) { onSetCategory(c) }
+                }
+            }
+            if isManualCategory {
+                Button(language == .english ? "Use Automatic Category" : "자동 분류로 되돌리기") { onSetCategory(nil) }
+            }
+        }
+    }
+}
+
+/// Standalone "화면 밝기가 에너지를 많이 사용 중" banner. Shown only on battery when the
+/// built-in display is at ≥ 75%; otherwise the view is omitted (no empty bar).
+private struct BrightnessEnergyNotice: View {
+    let brightness: Double
+    let language: AppLanguage
+
+    private var en: Bool { language == .english }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "sun.max.fill")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.yellow)
+            Text(en ? "Display brightness is using significant energy" : "화면 밝기가 에너지를 많이 사용 중")
+                .font(.system(size: 13, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("\(Int((brightness * 100).rounded()))%")
+                .font(.system(size: 13, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .fixedSize()
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .help(en
+              ? "On battery, a built-in display at 75% or brighter typically draws several watts on its own. Lowering brightness saves energy."
+              : "배터리 사용 중일 때 내장 화면 밝기가 75% 이상이면 화면만으로도 몇 W를 씁니다. 밝기를 낮추면 배터리가 오래갑니다.")
     }
 }
 
@@ -169,6 +253,7 @@ struct AppInspectorView: View {
     @Bindable var vm: MonitorViewModel
     @State private var searchText: String = ""
     @State private var selectedMetric: AppDetailChartMetric = .power
+    @State private var showTinyRows: Bool = false
 
     private var filteredSummaries: [AppPeriodSummary] {
         guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -176,8 +261,18 @@ struct AppInspectorView: View {
         }
         let q = searchText.lowercased()
         return vm.appSummaries.filter {
-            $0.appName.lowercased().contains(q) || $0.bundleID.lowercased().contains(q)
+            $0.appName.lowercased().contains(q)
+                || $0.bundleID.lowercased().contains(q)
+                || vm.categoryInfo(for: $0).label(in: vm.language).lowercased().contains(q)
         }
+    }
+
+    /// Rows under 0.1 % share (and the pre-v1.3 legacy row) sit behind "더 보기" to keep the list short.
+    private func isTiny(_ s: AppPeriodSummary, totalWh: Double) -> Bool {
+        if s.isTracked { return false }
+        if s.bundleID == ProcessBucketDelta.legacyBundleID { return true }
+        guard totalWh > 0 else { return false }
+        return s.totalEnergyWh / totalWh < 0.001
     }
 
     private var selectedSummary: AppPeriodSummary? {
@@ -186,18 +281,26 @@ struct AppInspectorView: View {
     }
 
     private func localizedAppTitle(_ summary: AppPeriodSummary) -> String {
-        if summary.bundleID == AppClassification.systemRollupBundleID {
-            return AppClassification.systemRollupName(in: vm.language)
-        }
-        return summary.appName
+        vm.displayName(for: summary)
+    }
+
+    private var showBrightnessItem: Bool {
+        BrightnessEnergyRule.isSignificant(
+            brightness: vm.displayBrightness,
+            onBattery: !(vm.currentBattery?.isPluggedIn ?? true)
+        )
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
+            if showBrightnessItem, let brightness = vm.displayBrightness {
+                BrightnessEnergyNotice(brightness: brightness, language: vm.language)
+            }
+
             HStack(spacing: 10) {
-                TextField(vm.tr("앱 검색", "Search apps"), text: $searchText)
+                TextField(vm.tr("앱·프로세스·분류 검색", "Search apps, processes, categories"), text: $searchText)
                     .textFieldStyle(.roundedBorder)
-                    .frame(minWidth: 160, maxWidth: 240)
+                    .frame(minWidth: 160, maxWidth: 260)
 
                 Spacer()
             }
@@ -218,9 +321,37 @@ struct AppInspectorView: View {
         }
     }
 
+    private func row(_ summary: AppPeriodSummary, maxEnergy: Double, totalWh: Double) -> some View {
+        let info = vm.categoryInfo(for: summary)
+        return AppRankingRowView(
+            summary: summary,
+            displayTitle: localizedAppTitle(summary),
+            categoryLabel: info.label(in: vm.language),
+            category: info.category,
+            isManualCategory: info.isUserOverride,
+            detail: vm.processDescription(for: summary),
+            icon: vm.appIcon(bundleID: summary.bundleID, bundlePath: summary.bundlePath, appName: summary.appName),
+            isSelected: selectedSummary?.bundleID == summary.bundleID,
+            ratio: min(1.0, summary.totalEnergyWh / maxEnergy),
+            totalAllAppsWh: totalWh,
+            language: vm.language,
+            onSelect: {
+                vm.selectedAppBundleID = summary.bundleID
+            },
+            onSetCategory: { c in
+                vm.setCategoryOverride(c, for: summary.bundleID)
+            }
+        )
+        .equatable()
+    }
+
     private var appRankingList: some View {
-        let maxEnergy = max(filteredSummaries.map(\.totalEnergyWh).max() ?? 0.0001, 0.0001)
+        let all = filteredSummaries
+        let maxEnergy = max(all.map(\.totalEnergyWh).max() ?? 0.0001, 0.0001)
         let totalWh = vm.appInspectorTotalEnergyWh
+        let searching = !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let visible = searching ? all : all.filter { !isTiny($0, totalWh: totalWh) }
+        let hiddenCount = all.count - visible.count
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -234,7 +365,7 @@ struct AppInspectorView: View {
             }
             .padding(.horizontal, 4)
 
-            if filteredSummaries.isEmpty {
+            if all.isEmpty {
                 VStack(spacing: 8) {
                     Text(vm.tr("수집된 앱 데이터가 없습니다.", "No app energy data recorded yet."))
                         .font(.system(size: 14))
@@ -245,19 +376,31 @@ struct AppInspectorView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 7) {
-                        ForEach(filteredSummaries) { summary in
-                            AppRankingRowView(
-                                summary: summary,
-                                displayTitle: localizedAppTitle(summary),
-                                icon: vm.appIcon(bundleID: summary.bundleID, bundlePath: summary.bundlePath),
-                                isSelected: selectedSummary?.bundleID == summary.bundleID,
-                                ratio: min(1.0, summary.totalEnergyWh / maxEnergy),
-                                totalAllAppsWh: totalWh,
-                                onSelect: {
-                                    vm.selectedAppBundleID = summary.bundleID
+                        ForEach(visible) { summary in
+                            row(summary, maxEnergy: maxEnergy, totalWh: totalWh)
+                        }
+                        if hiddenCount > 0 {
+                            Button {
+                                showTinyRows.toggle()
+                            } label: {
+                                Label(
+                                    showTinyRows
+                                        ? vm.tr("작은 항목 접기", "Hide tiny items")
+                                        : (vm.language == .english ? "Show \(hiddenCount) tiny items (< 0.1%)" : "0.1% 미만 작은 항목 \(hiddenCount)개 더 보기"),
+                                    systemImage: showTinyRows ? "chevron.up" : "chevron.down"
+                                )
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain)
+
+                            if showTinyRows {
+                                ForEach(all.filter { isTiny($0, totalWh: totalWh) }) { summary in
+                                    row(summary, maxEnergy: maxEnergy, totalWh: totalWh)
                                 }
-                            )
-                            .equatable()
+                            }
                         }
                     }
                     .padding(2)
@@ -272,21 +415,37 @@ struct AppInspectorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
-                        Image(nsImage: vm.appIcon(bundleID: app.bundleID, bundlePath: app.bundlePath))
+                        Image(nsImage: vm.appIcon(bundleID: app.bundleID, bundlePath: app.bundlePath, appName: app.appName))
                             .resizable()
                             .frame(width: 40, height: 40)
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(localizedAppTitle(app))
                                 .font(.system(size: 20, weight: .bold))
-                                .lineLimit(1)
-                            Text(
-                                vm.language == .english
-                                    ? "\(MetricFormatter.formatDuration(seconds: app.activeDurationSeconds, language: .english)) active"
-                                    : "\(MetricFormatter.formatDuration(seconds: app.activeDurationSeconds, language: .korean)) 활동"
-                            )
-                            .font(.system(size: 13))
-                            .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 6) {
+                                let info = vm.categoryInfo(for: app)
+                                CategoryChip(text: info.label(in: vm.language), tint: AppTheme.categoryTint(info.category), isManual: info.isUserOverride)
+                                Text(
+                                    vm.language == .english
+                                        ? "\(MetricFormatter.formatDuration(seconds: app.activeDurationSeconds, language: .english)) active"
+                                        : "\(MetricFormatter.formatDuration(seconds: app.activeDurationSeconds, language: .korean)) 활동"
+                                )
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                            }
+                            Text(vm.processDescription(for: app))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let path = app.bundlePath, app.bundleID.hasPrefix("process.") || !path.hasSuffix(".app") {
+                                Text(path)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -325,6 +484,7 @@ struct AppInspectorView: View {
                         HStack {
                             Text(vm.tr("시간대별 추이", "Timeline"))
                                 .font(.system(size: 15.5, weight: .bold))
+                                .fixedSize()
                             Spacer()
                             Picker("", selection: $selectedMetric) {
                                 ForEach(AppDetailChartMetric.allCases) { metric in

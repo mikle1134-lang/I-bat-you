@@ -29,6 +29,21 @@ enum AppTheme {
         return .green
     }
 
+    static func categoryTint(_ c: AppCategory) -> Color {
+        switch c {
+        case .browser: return .blue
+        case .chat: return .green
+        case .ai: return .purple
+        case .developer, .installedTool: return .indigo
+        case .music, .video, .entertainment, .games: return .pink
+        case .graphics: return .teal
+        case .security: return .red
+        case .system: return .gray
+        case .utilities: return .brown
+        default: return .orange
+        }
+    }
+
     static func thermalColor(_ tempC: Double) -> Color {
         if tempC >= 42.0 { return .red }
         if tempC >= 36.0 { return .orange }

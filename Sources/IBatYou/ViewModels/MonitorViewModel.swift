@@ -29,6 +29,9 @@ private actor TelemetryWorker {
     let batteryReader = BatteryReader()
     let processCollector = ProcessEnergyCollector()
     let database: TelemetryDatabase?
+    let categoryResolver = AppCategoryResolver()
+    let brightnessReader = DisplayBrightnessReader(minInterval: 20)
+    private var processBuckets = ProcessBucketAccumulator(maxRowsPerFlush: 40)
 
     private var pendingBatteries: [BatterySnapshot] = []
     private var pendingAppSamples: [AppSample] = []
@@ -41,14 +44,16 @@ private actor TelemetryWorker {
     }
 
     func flushPendingWrites() {
-        guard !pendingBatteries.isEmpty || !pendingAppSamples.isEmpty else { return }
-        try? database?.insertBatch(batteries: pendingBatteries, appSamples: pendingAppSamples)
+        guard !pendingBatteries.isEmpty || !pendingAppSamples.isEmpty || !processBuckets.isEmpty else { return }
+        let buckets = processBuckets.drain()
+        try? database?.insertBatch(batteries: pendingBatteries, appSamples: pendingAppSamples, processBuckets: buckets)
         pendingBatteries.removeAll(keepingCapacity: true)
         pendingAppSamples.removeAll(keepingCapacity: true)
         lastFlushUptime = ProcessInfo.processInfo.systemUptime
     }
 
     func discardPendingWrites() {
+        _ = processBuckets.drain()
         pendingBatteries.removeAll(keepingCapacity: true)
         pendingAppSamples.removeAll(keepingCapacity: true)
         lastFlushUptime = ProcessInfo.processInfo.systemUptime
@@ -103,6 +108,8 @@ private actor TelemetryWorker {
                     primarySamples.append(s)
                 }
             } else {
+                // Per-process detail for the ranking (10-minute buckets, written with the next batch).
+                processBuckets.add(s)
                 sysProcCount += s.processCount
                 sysCPUPercent += s.cpuPercent
                 sysCPUTimeDelta += s.cpuTimeDeltaSeconds
@@ -154,6 +161,80 @@ private actor TelemetryWorker {
             }
 
         return (battery, Array(top.prefix(6)))
+    }
+
+    /// Built-in display brightness (0...1), cached ≥20 s inside the reader. Only called while the
+    /// App Energy screen is visible.
+    func readDisplayBrightness() -> Double? {
+        brightnessReader.read()
+    }
+
+    /// Resolves categories off the main actor (first sight reads the app's Info.plist; then cached).
+    func resolveCategories(for rows: [AppPeriodSummary]) -> [String: AppCategoryInfo] {
+        var out: [String: AppCategoryInfo] = [:]
+        out.reserveCapacity(rows.count)
+        for r in rows {
+            out[r.bundleID] = categoryResolver.resolve(bundleID: r.bundleID, name: r.appName, bundlePath: r.bundlePath)
+        }
+        return out
+    }
+
+    /// Replaces the hidden `system.exec.total` rollup with one row per background / system / terminal
+    /// process (from `process_buckets`), interleaved with apps by energy. Bucket rows are rescaled so
+    /// their sum matches the exact rollup energy of the range; pre-v1.3 history with no breakdown shows
+    /// up as one "이전 기록" row.
+    static func expandProcessRows(
+        raw: [AppPeriodSummary],
+        buckets: [AppPeriodSummary]
+    ) -> (rows: [AppPeriodSummary], totalWh: Double, bucketBackedIDs: Set<String>) {
+        var rows: [AppPeriodSummary] = []
+        var rollupWh = 0.0
+        var rollupRow: AppPeriodSummary?
+        var seen = Set<String>()
+        for item in raw {
+            if item.bundleID == AppClassification.systemRollupBundleID {
+                rollupWh += item.totalEnergyWh
+                rollupRow = item
+            } else {
+                rows.append(item)
+                seen.insert(item.bundleID)
+            }
+        }
+        let totalWh = raw.reduce(0.0) { $0 + $1.totalEnergyWh }
+        let bucketWh = buckets.reduce(0.0) { $0 + $1.totalEnergyWh }
+        var scale = 1.0
+        var legacyWh = 0.0
+        if rollupWh > 0 {
+            if bucketWh >= rollupWh * 0.5 {
+                scale = rollupWh / max(bucketWh, 1e-9)
+            } else {
+                legacyWh = rollupWh - bucketWh
+            }
+        }
+        var backed = Set<String>()
+        for b in buckets where !seen.contains(b.bundleID) {
+            backed.insert(b.bundleID)
+            rows.append(scale == 1.0 ? b : b.scaledEnergy(by: scale))
+        }
+        if legacyWh > 1e-6, let r = rollupRow {
+            rows.append(
+                AppPeriodSummary(
+                    bundleID: ProcessBucketDelta.legacyBundleID,
+                    appName: "이전 기록 (프로세스 구분 없음)",
+                    bundlePath: nil, isTracked: false,
+                    sampleCount: r.sampleCount, activeDurationSeconds: r.activeDurationSeconds,
+                    avgCPUPercent: r.avgCPUPercent, peakCPUPercent: r.peakCPUPercent,
+                    totalCPUTimeSeconds: r.totalCPUTimeSeconds, avgMemoryBytes: r.avgMemoryBytes,
+                    peakMemoryBytes: r.peakMemoryBytes, totalDiskReadBytes: r.totalDiskReadBytes,
+                    totalDiskWriteBytes: r.totalDiskWriteBytes, totalWakeups: r.totalWakeups,
+                    avgEnergyImpact: r.avgEnergyImpact, totalEnergyImpact: r.totalEnergyImpact,
+                    avgPowerW: r.avgPowerW * (legacyWh / max(rollupWh, 1e-9)), peakPowerW: r.peakPowerW,
+                    totalEnergyWh: legacyWh
+                )
+            )
+        }
+        rows.sort { $0.totalEnergyWh > $1.totalEnergyWh }
+        return (rows, totalWh, backed)
     }
 
     func fetchPopoverSparkline(now: Date = Date()) -> [BatterySnapshot] {
@@ -237,16 +318,21 @@ private actor TelemetryWorker {
         onlyTracked: Bool,
         selectedBundleID: String?,
         samplingInterval: Double
-    ) -> (summaries: [AppPeriodSummary], totalAllAppsWh: Double, resolvedSelectedID: String?, series: [AppSample], dbSize: String) {
+    ) -> (summaries: [AppPeriodSummary], totalAllAppsWh: Double, resolvedSelectedID: String?, series: [AppSample], dbSize: String, categories: [String: AppCategoryInfo], bucketBackedIDs: Set<String>) {
         flushPendingWrites()
-        guard let database else { return ([], 0, nil, [], "0 KB") }
+        guard let database else { return ([], 0, nil, [], "0 KB", [:], []) }
         let allRangeSummaries = (try? database.fetchAppSummaries(
             from: interval.start,
             to: interval.end,
             onlyTracked: false,
             samplingIntervalSeconds: samplingInterval
         )) ?? []
-        let grouped = Self.groupNonPrimarySummariesAtBottom(allRangeSummaries, includeSystemRollupRow: true)
+        let buckets = (try? database.fetchProcessBucketSummaries(
+            from: interval.start,
+            to: interval.end,
+            samplingIntervalSeconds: samplingInterval
+        )) ?? []
+        let grouped = Self.expandProcessRows(raw: allRangeSummaries, buckets: buckets)
 
         let summaries: [AppPeriodSummary]
         if onlyTracked {
@@ -269,24 +355,29 @@ private actor TelemetryWorker {
 
         let series: [AppSample]
         if let resolvedID {
-            series = (try? database.fetchAppTimeSeries(
-                bundleID: resolvedID,
-                from: interval.start,
-                to: interval.end,
-                maxPoints: 240
-            )) ?? []
+            series = Self.series(database: database, bundleID: resolvedID, interval: interval,
+                                 fromBuckets: grouped.bucketBackedIDs.contains(resolvedID))
         } else {
             series = []
         }
 
         let size = MetricFormatter.formatBytes(database.databaseFileSizeBytes())
-        return (summaries, grouped.totalWh, resolvedID, series, size)
+        let categories = resolveCategories(for: summaries)
+        return (summaries, grouped.totalWh, resolvedID, series, size, categories, grouped.bucketBackedIDs)
     }
 
-    func fetchSeriesOnly(bundleID: String, interval: DateInterval) -> [AppSample] {
+    private static func series(database: TelemetryDatabase, bundleID: String, interval: DateInterval, fromBuckets: Bool) -> [AppSample] {
+        if fromBuckets {
+            return (try? database.fetchProcessBucketSeries(bundleID: bundleID, from: interval.start, to: interval.end)) ?? []
+        }
+        let id = bundleID == ProcessBucketDelta.legacyBundleID ? AppClassification.systemRollupBundleID : bundleID
+        return (try? database.fetchAppTimeSeries(bundleID: id, from: interval.start, to: interval.end, maxPoints: 240)) ?? []
+    }
+
+    func fetchSeriesOnly(bundleID: String, interval: DateInterval, fromBuckets: Bool) -> [AppSample] {
         flushPendingWrites()
         guard let database else { return [] }
-        return (try? database.fetchAppTimeSeries(bundleID: bundleID, from: interval.start, to: interval.end, maxPoints: 240)) ?? []
+        return Self.series(database: database, bundleID: bundleID, interval: interval, fromBuckets: fromBuckets)
     }
 
     func discoverApps() -> [RunningAppInfo] {
@@ -461,6 +552,13 @@ public final class MonitorViewModel {
     public var currentBattery: BatterySnapshot?
     public var recentBatterySamples: [BatterySnapshot] = []
     public var liveTopApps: [AppSample] = []
+    /// Built-in display brightness 0...1 (nil = unknown / no built-in display). App Energy screen only.
+    public var displayBrightness: Double?
+    /// Auto-detected categories per bundle ID for the current ranking.
+    public var appCategories: [String: AppCategoryInfo] = [:]
+    /// User-chosen category overrides (bundle ID → category), persisted in UserDefaults.
+    public var categoryOverrides: [String: AppCategory] = [:]
+    @ObservationIgnored private var bucketBackedIDs: Set<String> = []
 
     // Event-driven hook for NSStatusItem (replaces separate 1.5s RunLoop timer!)
     @ObservationIgnored public var onMenuBarUpdate: (() -> Void)?
@@ -800,6 +898,10 @@ public final class MonitorViewModel {
         self.easterEggUnlocked = false
         self.menuBarMascotEnabled = false
 
+        if !demoMode, let raw = UserDefaults.standard.dictionary(forKey: "IBatYou.categoryOverrides") as? [String: String] {
+            self.categoryOverrides = raw.compactMapValues { AppCategory(rawValue: $0) }
+        }
+
         let savedRetention = UserDefaults.standard.integer(forKey: "IBatYou.retentionDays")
         self.retentionDays = savedRetention > 0 ? savedRetention : 30
 
@@ -831,7 +933,11 @@ public final class MonitorViewModel {
                 self.batteryHistory = (try? memDB.fetchBatteryHistory(from: ovInterval.start, to: ovInterval.end, maxPoints: 540)) ?? []
                 let rawOvApps = (try? memDB.fetchAppSummaries(from: ovInterval.start, to: ovInterval.end, onlyTracked: false, samplingIntervalSeconds: 60.0)) ?? []
                 let ovGrouped = TelemetryWorker.groupNonPrimarySummariesAtBottom(rawOvApps, includeSystemRollupRow: false)
-                let inspGrouped = TelemetryWorker.groupNonPrimarySummariesAtBottom(rawOvApps, includeSystemRollupRow: true)
+                let demoBuckets = (try? memDB.fetchProcessBucketSummaries(from: ovInterval.start, to: ovInterval.end, samplingIntervalSeconds: 60.0)) ?? []
+                let inspGrouped = TelemetryWorker.expandProcessRows(raw: rawOvApps, buckets: demoBuckets)
+                self.appCategories = Self.demoCategories(for: inspGrouped.rows)
+                self.bucketBackedIDs = inspGrouped.bucketBackedIDs
+                self.displayBrightness = 0.88
                 let ovApps = ovGrouped.rows
                 self.overviewTopApps = ovApps
                 self.overviewTotalAppEnergyWh = ovGrouped.totalWh
@@ -1104,6 +1210,10 @@ public final class MonitorViewModel {
         if let top = result.liveTopApps {
             liveTopApps = top
         }
+        if isDashboardVisible && activeSectionName == "apps" {
+            let b = await worker.readDisplayBrightness()
+            if b != displayBrightness { displayBrightness = b }
+        }
 
         if isPopoverVisible || forceUIRefresh {
             recentBatterySamples = await worker.fetchPopoverSparkline()
@@ -1206,7 +1316,10 @@ public final class MonitorViewModel {
         if isDemoMode, let database {
             let interval = appInspectorDateInterval
             let allApps = (try? database.fetchAppSummaries(from: interval.start, to: interval.end, onlyTracked: false, samplingIntervalSeconds: 60.0)) ?? []
-            let grouped = TelemetryWorker.groupNonPrimarySummariesAtBottom(allApps, includeSystemRollupRow: true)
+            let demoBuckets = (try? database.fetchProcessBucketSummaries(from: interval.start, to: interval.end, samplingIntervalSeconds: 60.0)) ?? []
+            let grouped = TelemetryWorker.expandProcessRows(raw: allApps, buckets: demoBuckets)
+            bucketBackedIDs = grouped.bucketBackedIDs
+            appCategories = Self.demoCategories(for: grouped.rows)
             if onlyShowTrackedApps {
                 appSummaries = (try? database.fetchAppSummaries(from: interval.start, to: interval.end, onlyTracked: true, samplingIntervalSeconds: 60.0)) ?? []
             } else {
@@ -1231,6 +1344,10 @@ public final class MonitorViewModel {
             selectedBundleID: selectedAppBundleID,
             samplingInterval: effectiveSampleSec
         )
+        bucketBackedIDs = res.bucketBackedIDs
+        if appCategories != res.categories {
+            appCategories = res.categories
+        }
         appSummaries = res.summaries
         appInspectorTotalEnergyWh = res.totalAllAppsWh
         if selectedAppBundleID != res.resolvedSelectedID {
@@ -1246,13 +1363,16 @@ public final class MonitorViewModel {
             return
         }
         let interval = appInspectorDateInterval
+        let fromBuckets = bucketBackedIDs.contains(bundleID)
         if isDemoMode, let database {
-            selectedAppSeries = (try? database.fetchAppTimeSeries(bundleID: bundleID, from: interval.start, to: interval.end, maxPoints: 240)) ?? []
+            selectedAppSeries = fromBuckets
+                ? ((try? database.fetchProcessBucketSeries(bundleID: bundleID, from: interval.start, to: interval.end)) ?? [])
+                : ((try? database.fetchAppTimeSeries(bundleID: bundleID, from: interval.start, to: interval.end, maxPoints: 240)) ?? [])
             return
         }
         Task { [weak self] in
             guard let self else { return }
-            let series = await self.worker.fetchSeriesOnly(bundleID: bundleID, interval: interval)
+            let series = await self.worker.fetchSeriesOnly(bundleID: bundleID, interval: interval, fromBuckets: fromBuckets)
             if self.selectedAppBundleID == bundleID {
                 self.selectedAppSeries = series
             }
@@ -1519,16 +1639,117 @@ public final class MonitorViewModel {
         }
     }
 
+    // MARK: - Categories & descriptions
+
+    /// Installed app this row is a helper of (`com.compresso` → CompressO), or `nil` for a standalone app/process.
+    public func parentApp(for summary: AppPeriodSummary) -> ParentAppMatch? {
+        parentApp(bundleID: summary.bundleID, name: summary.appName, path: summary.bundlePath)
+    }
+
+    public func parentApp(bundleID: String, name: String, path: String?) -> ParentAppMatch? {
+        if bundleID == ProcessBucketDelta.minorBundleID
+            || bundleID == ProcessBucketDelta.legacyBundleID
+            || bundleID == AppClassification.systemRollupBundleID {
+            return nil
+        }
+        if AppClassification.isPrimaryUserApplication(bundleID: bundleID, bundlePath: path) {
+            return nil
+        }
+        return InstalledAppIndex.shared.match(name: name, bundleID: bundleID, path: path)
+    }
+
+    /// Effective category for a row: manual override first, then the parent app's category, then auto-detect.
+    public func categoryInfo(for summary: AppPeriodSummary) -> AppCategoryInfo {
+        if summary.bundleID == ProcessBucketDelta.minorBundleID || summary.bundleID == ProcessBucketDelta.legacyBundleID {
+            return AppCategoryInfo(category: .system, isAppleBuiltIn: true)
+        }
+        if let manual = categoryOverrides[summary.bundleID] {
+            let apple = appCategories[summary.bundleID]?.isAppleBuiltIn ?? false
+            return AppCategoryInfo(category: manual, isAppleBuiltIn: apple, isUserOverride: true)
+        }
+        if let parent = parentApp(for: summary) {
+            if let cached = appCategories[parent.bundleID] { return cached }
+            return AppCategoryResolver.classify(bundleID: parent.bundleID, name: parent.displayName, bundlePath: parent.bundlePath)
+        }
+        return appCategories[summary.bundleID]
+            ?? AppCategoryInfo(category: summary.bundleID.hasPrefix("process.") ? .system : .other, isAppleBuiltIn: false)
+    }
+
+    public func setCategoryOverride(_ category: AppCategory?, for bundleID: String) {
+        if let category {
+            categoryOverrides[bundleID] = category
+        } else {
+            categoryOverrides.removeValue(forKey: bundleID)
+        }
+        guard !isDemoMode else { return }
+        UserDefaults.standard.set(categoryOverrides.mapValues(\.rawValue), forKey: "IBatYou.categoryOverrides")
+    }
+
+    public func processDescription(for summary: AppPeriodSummary) -> String {
+        if summary.bundleID == ProcessBucketDelta.minorBundleID {
+            return tr("각각은 거의 0%인 백그라운드 프로세스 수백 개의 합 — 대부분 macOS 기본 대기 전력이에요", "Hundreds of near-0% background processes added up — mostly macOS idle baseline")
+        }
+        if summary.bundleID == ProcessBucketDelta.legacyBundleID {
+            return tr("v1.3 이전에는 시스템 프로세스를 한 줄로만 저장해서 나눌 수 없는 기록", "Recorded before v1.3, when system processes were stored as one total")
+        }
+        if let parent = parentApp(for: summary) {
+            return parent.helperDescription(in: language)
+        }
+        return ProcessCatalog.describe(
+            bundleID: summary.bundleID,
+            name: summary.appName,
+            path: summary.bundlePath,
+            category: categoryInfo(for: summary).category,
+            language: language
+        )
+    }
+
+    public func displayName(for summary: AppPeriodSummary) -> String {
+        switch summary.bundleID {
+        case ProcessBucketDelta.minorBundleID: return tr("기타 백그라운드 프로세스", "Other background processes")
+        case ProcessBucketDelta.legacyBundleID: return tr("이전 기록 (프로세스 구분 없음)", "Earlier history (not split by process)")
+        case AppClassification.systemRollupBundleID: return AppClassification.systemRollupName(in: language)
+        default:
+            if let parent = parentApp(for: summary) {
+                return parent.helperTitle(in: language)
+            }
+            return summary.appName
+        }
+    }
+
+    static func demoCategories(for rows: [AppPeriodSummary]) -> [String: AppCategoryInfo] {
+        var out: [String: AppCategoryInfo] = [:]
+        for r in rows {
+            out[r.bundleID] = AppCategoryResolver.classify(bundleID: r.bundleID, name: r.appName, bundlePath: r.bundlePath, infoPlist: [:])
+        }
+        return out
+    }
+
     // MARK: - Icons (Downscaled 40x40 Retina Cache to Minimize Texture RAM)
 
-    public func appIcon(bundleID: String, bundlePath: String?) -> NSImage {
+    public func appIcon(bundleID: String, bundlePath: String?, appName: String? = nil) -> NSImage {
         if let cached = iconCache[bundleID] {
             return cached
         }
         let rawImage: NSImage
-        if bundleID == AppClassification.systemRollupBundleID {
-            rawImage = NSImage(systemSymbolName: "terminal.fill", accessibilityDescription: "시스템 합계")
+        if let parent = parentApp(bundleID: bundleID, name: appName ?? bundleID, path: bundlePath),
+           FileManager.default.fileExists(atPath: parent.bundlePath) {
+            rawImage = NSWorkspace.shared.icon(forFile: parent.bundlePath)
+        } else if bundleID == AppClassification.systemRollupBundleID || bundleID.hasPrefix("process.") {
+            let symbol: String
+            if bundleID == ProcessBucketDelta.minorBundleID || bundleID == ProcessBucketDelta.legacyBundleID {
+                symbol = "square.stack.3d.down.right"
+            } else if let p = bundlePath, p.hasPrefix("/bin/") || p.hasPrefix("/usr/bin/") || p.hasPrefix("/opt/homebrew/") || p.hasPrefix("/usr/local/") {
+                symbol = "terminal"
+            } else {
+                symbol = "gearshape.2"
+            }
+            rawImage = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
                 ?? NSWorkspace.shared.icon(for: .application)
+        } else if let bundlePath, bundlePath.contains(".app"),
+                  let r = bundlePath.range(of: ".app", options: .backwards),
+                  FileManager.default.fileExists(atPath: String(bundlePath[..<r.upperBound])) {
+            rawImage = NSWorkspace.shared.icon(forFile: String(bundlePath[..<r.upperBound]))
         } else if let bundlePath, FileManager.default.fileExists(atPath: bundlePath) {
             rawImage = NSWorkspace.shared.icon(forFile: bundlePath)
         } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
@@ -1543,7 +1764,7 @@ public final class MonitorViewModel {
             rawImage.draw(in: rect)
             return true
         }
-        if iconCache.count > 96 {
+        if iconCache.count > 256 {
             iconCache.removeAll(keepingCapacity: true)
         }
         iconCache[bundleID] = compact

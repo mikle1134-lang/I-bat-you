@@ -354,4 +354,96 @@ struct IBatYouCoreTests {
         #expect(abs(metricsA.batteryPercentPerActiveHour(fullBatteryWh: 60.0) - 10.0) < 0.05)
         #expect(abs(metricsB.batteryPercentPerActiveHour(fullBatteryWh: 60.0) - 5.0) < 0.05)
     }
+
+    @Test("Classifies any app offline: built-ins, LS category, URL-handler & keyword heuristics, paths")
+    func classifiesAppsAndProcesses() {
+        func cat(_ id: String, _ name: String, _ path: String?, _ plist: [String: Any] = [:]) -> AppCategory {
+            AppCategoryResolver.classify(bundleID: id, name: name, bundlePath: path, infoPlist: plist).category
+        }
+        #expect(cat("com.apple.Safari", "Safari", "/Applications/Safari.app") == .browser)
+        #expect(AppCategoryResolver.classify(bundleID: "com.apple.Notes", name: "메모", bundlePath: "/System/Applications/Notes.app", infoPlist: [:]).isAppleBuiltIn)
+        #expect(cat("com.example.newbrowser", "Foo", "/Applications/Foo.app", ["CFBundleURLTypes": [["CFBundleURLSchemes": ["https", "http"]]]]) == .browser)
+        #expect(cat("com.example.x", "Ardia", "/Applications/Ardia.app", ["LSApplicationCategoryType": "public.app-category.music"]) == .music)
+        #expect(cat("com.example.y", "Tangerine", "/Applications/Tangerine.app", ["LSApplicationCategoryType": "public.app-category.social-networking"]) == .chat)
+        #expect(cat("com.example.z", "SuperTalk", "/Applications/SuperTalk.app", ["NSMicrophoneUsageDescription": "x"]) == .chat)
+        #expect(cat("com.example.gpt", "My GPT", "/Applications/My GPT.app") == .ai)
+        #expect(cat("com.example.timeline", "Timeline", "/Applications/Timeline.app") == .other)
+        #expect(cat("process.photoanalysisd", "photoanalysisd", "/usr/libexec/photoanalysisd") == .system)
+        #expect(cat("process.zsh", "zsh", "/bin/zsh") == .developer)
+        #expect(cat("process.foo", "foo", "/opt/homebrew/bin/foo") == .installedTool)
+        #expect(cat("com.apple.XProtectFramework.XProtect", "XProtect", "/Library/Apple/System/Library/CoreServices/XProtect.app") == .security)
+        #expect(AppCategory.fromLSCategoryType("public.app-category.puzzle-games") == .games)
+    }
+
+    @Test("Describes unfamiliar processes in plain language, including Electron helpers and path hints")
+    func describesProcesses() {
+        let d1 = ProcessCatalog.describe(bundleID: "process.WindowServer", name: "WindowServer", path: nil, category: .system, language: .korean)
+        #expect(d1.contains("화면"))
+        let d2 = ProcessCatalog.describe(bundleID: "process.Slack Helper (GPU)", name: "Slack Helper (GPU)", path: nil, category: .other, language: .korean)
+        #expect(d2.contains("Slack") && d2.contains("GPU"))
+        let d3 = ProcessCatalog.describe(bundleID: "process.weirdd", name: "weirdd", path: "/System/Library/PrivateFrameworks/X.framework/weirdd", category: .system, language: .korean)
+        #expect(d3.contains("시스템 서비스"))
+        let d4 = ProcessCatalog.describe(bundleID: "process.tool", name: "tool", path: "/opt/homebrew/bin/tool", category: .installedTool, language: .korean)
+        #expect(d4.contains("설치"))
+    }
+
+    @Test("Process buckets fold the long tail and upsert additively into 10-minute rows")
+    func processBucketsRoundTrip() throws {
+        let db = try TelemetryDatabase(path: ":memory:")
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        var acc = ProcessBucketAccumulator(maxRowsPerFlush: 2)
+        for i in 0..<4 {
+            acc.add(AppSample(timestamp: t, bundleID: "process.p\(i)", appName: "p\(i)", bundlePath: nil, processCount: 1,
+                              cpuPercent: Double(i), cpuTimeDeltaSeconds: 1, memoryBytes: 10, diskReadBytesDelta: 0,
+                              diskWriteBytesDelta: 0, wakeupsDelta: 0, energyImpact: 1, estimatedPowerW: Double(i + 1),
+                              estimatedEnergyWh: Double(i + 1) / 100))
+        }
+        let rows = acc.drain()
+        #expect(rows.count == 3)
+        #expect(rows.contains { $0.bundleID == ProcessBucketDelta.minorBundleID && abs($0.energyWh - 0.03) < 1e-9 })
+        try db.upsertProcessBuckets(rows)
+        try db.upsertProcessBuckets(rows)
+        let sums = try db.fetchProcessBucketSummaries(from: t.addingTimeInterval(-60), to: t.addingTimeInterval(60), samplingIntervalSeconds: 4)
+        let total = sums.reduce(0) { $0 + $1.totalEnergyWh }
+        #expect(abs(total - 0.20) < 1e-9)
+        #expect(sums.first?.bundleID == "process.p3")
+        let series = try db.fetchProcessBucketSeries(bundleID: "process.p3", from: t.addingTimeInterval(-60), to: t.addingTimeInterval(60))
+        #expect(series.count == 1)
+    }
+
+    @Test("Brightness notice only on battery at ≥ 75%")
+    func brightnessEnergyRules() {
+        #expect(BrightnessEnergyRule.isSignificant(brightness: 0.8, onBattery: true))
+        #expect(!BrightnessEnergyRule.isSignificant(brightness: 0.8, onBattery: false))
+        #expect(!BrightnessEnergyRule.isSignificant(brightness: 0.5, onBattery: true))
+        #expect(!BrightnessEnergyRule.isSignificant(brightness: nil, onBattery: true))
+    }
+
+    @Test("Helpers with a bundle-ID-like name or a path inside an .app resolve to the parent app")
+    func parentAppResolverMatchesHelpers() {
+        let chrome = ParentAppMatch(bundleID: "com.google.Chrome", displayName: "Google Chrome", bundlePath: "/Applications/Google Chrome.app")
+        let compresso = ParentAppMatch(bundleID: "com.compresso.app", displayName: "CompressO", bundlePath: "/Applications/CompressO.app")
+        let catalog = [chrome, compresso]
+
+        let byName = ParentAppResolver.match(name: "com.compresso", bundleID: "process.com.compresso", path: "/Users/me/Library/com.compresso", apps: catalog)
+        #expect(byName?.displayName == "CompressO")
+        #expect(byName?.helperTitle(in: .korean) == "CompressO의 보조 프로세스")
+
+        let byPath = ParentAppResolver.match(
+            name: "Google Chrome Helper",
+            bundleID: "process.Google Chrome Helper",
+            path: "/Applications/Google Chrome.app/Contents/Frameworks/X/Helpers/Google Chrome Helper",
+            apps: catalog
+        )
+        #expect(byPath?.bundleID == "com.google.Chrome")
+
+        let isTheApp = ParentAppResolver.match(name: "CompressO", bundleID: "com.compresso.app", path: "/Applications/CompressO.app", apps: catalog)
+        #expect(isTheApp == nil)
+
+        let appleHelper = ParentAppResolver.match(name: "com.apple.WebKit.WebContent", bundleID: "process.com.apple.WebKit.WebContent", path: nil, apps: catalog)
+        #expect(appleHelper == nil)
+
+        #expect(ParentAppResolver.looksLikeBundleID("com.compresso"))
+        #expect(!ParentAppResolver.looksLikeBundleID("WindowServer"))
+    }
 }
