@@ -46,6 +46,14 @@ struct MenuBarPopoverView: View {
             )
 
             VStack(alignment: .leading, spacing: 14) {
+                if vm.showHighBrightnessNotice, let brightness = vm.displayBrightness {
+                    BrightnessEnergyNotice(brightness: brightness, language: vm.language)
+                }
+
+                if !vm.menuBarStyle.showsBatteryPercentInMenuBar {
+                    batterySummaryCard
+                }
+
                 metricsRow
 
                 powerSparklineCard
@@ -80,6 +88,58 @@ struct MenuBarPopoverView: View {
 
     private var glassBorderColor: Color {
         colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.06)
+    }
+
+    // MARK: - 0. Battery Percentage Card (shown when menu bar hides %)
+
+    private var batterySummaryCard: some View {
+        let bat = vm.currentBattery
+        let percent = bat?.chargePercent ?? 0
+        let isCharging = bat?.isCharging == true
+        let isPluggedIn = bat?.isPluggedIn == true
+        let tint: Color = isCharging
+            ? AppTheme.green
+            : (percent <= 20 ? Color(red: 0.90, green: 0.22, blue: 0.18) : AppTheme.green)
+        let statusText: String = {
+            if isCharging {
+                return vm.tr("충전 중", "Charging")
+            } else if isPluggedIn {
+                return percent >= 99 ? vm.tr("완충됨", "Fully Charged") : vm.tr("전원 연결됨", "On Power")
+            } else {
+                return vm.tr("배터리 사용 중", "On Battery")
+            }
+        }()
+
+        return HStack(spacing: 10) {
+            Image(systemName: vm.menuBarIconName)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(tint)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(vm.tr("배터리", "Battery"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(statusText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer(minLength: 8)
+
+            Text(bat.map { "\($0.chargePercent)%" } ?? "--")
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.24), value: percent)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(glassFillColor, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                .strokeBorder(glassBorderColor, lineWidth: 0.8)
+        )
     }
 
     // MARK: - 1. Dynamic Discharging (2 Tiles) <-> Charging (3 Tiles) with Smooth Spring Transition

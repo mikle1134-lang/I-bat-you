@@ -521,8 +521,8 @@ struct AppComparisonView: View {
                     .foregroundStyle(AppTheme.accent)
                 Text(
                     vm.tr(
-                        "며칠간 A만 쓰며 [지금부터 측정]을 누른 뒤, 다음 며칠간 B만 쓰며 비교해보세요. 과거 날짜를 직접 지정해도 됩니다.",
-                        "Click [Start Session] while using App A for a few days, then switch to App B — or pick any recorded dates directly."
+                        "A에서 [지금부터 측정]을 눌러 A만 쓰다가 [측정 종료] 후, B에서 [지금부터 측정]을 눌러 비교해보세요. 이미 쌓인 과거 날짜를 직접 지정해도 됩니다.",
+                        "Click [Start Session] on A, use App A, then stop and click [Start Session] on B to compare. You can also pick any past recorded dates directly."
                     )
                 )
                 .font(.system(size: 14))

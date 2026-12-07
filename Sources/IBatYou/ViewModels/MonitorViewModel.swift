@@ -22,6 +22,22 @@ public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Sendable {
         case .iconOnly: return "Icon Only"
         }
     }
+
+    /// True when the menu bar text already displays the numeric battery percentage.
+    public var showsBatteryPercentInMenuBar: Bool {
+        switch self {
+        case .wattsAndPercent, .percentOnly: return true
+        case .wattsAndTemp, .iconOnly: return false
+        }
+    }
+
+    /// True when the menu bar displays live wattage/temperature requiring 5s background refreshes.
+    public var showsLiveWattsInMenuBar: Bool {
+        switch self {
+        case .wattsAndPercent, .wattsAndTemp: return true
+        case .percentOnly, .iconOnly: return false
+        }
+    }
 }
 
 /// Off-MainActor telemetry worker so IOKit, `libproc`, and SQLite writes/queries NEVER block UI or scrolling.
@@ -63,10 +79,17 @@ private actor TelemetryWorker {
         processCollector.resetBaselineAfterSleep()
     }
 
+    /// Ultra-lightweight battery-only read for `IOPSNotificationCreateRunLoopSource` plug/unplug events:
+    /// skips process scanning, SQLite writes, and SELECT queries entirely.
+    func sampleBatteryOnly(now: Date = Date()) -> BatterySnapshot? {
+        batteryReader.readCurrentSnapshot(now: now, allowCachedGasGauge: false)
+    }
+
     func sampleAndPersist(
         trackedIDs: Set<String>,
         includeProcesses: Bool,
         flushImmediately: Bool,
+        computeLiveTopApps: Bool,
         now: Date = Date()
     ) -> (battery: BatterySnapshot?, liveTopApps: [AppSample]?) {
         let battery = batteryReader.readCurrentSnapshot(now: now, allowCachedGasGauge: !flushImmediately)
@@ -76,7 +99,7 @@ private actor TelemetryWorker {
 
         let uptime = ProcessInfo.processInfo.systemUptime
         guard includeProcesses else {
-            if flushImmediately || pendingBatteries.count >= 10 || (uptime - lastFlushUptime) >= 45.0 {
+            if flushImmediately || pendingBatteries.count >= 12 || (uptime - lastFlushUptime) >= 60.0 {
                 flushPendingWrites()
             }
             return (battery, nil)
@@ -147,8 +170,12 @@ private actor TelemetryWorker {
             )
         }
 
-        if flushImmediately || pendingBatteries.count >= 10 || (uptime - lastFlushUptime) >= 45.0 {
+        if flushImmediately || pendingBatteries.count >= 12 || (uptime - lastFlushUptime) >= 60.0 {
             flushPendingWrites()
+        }
+
+        guard computeLiveTopApps else {
+            return (battery, nil)
         }
 
         let top = primarySamples
@@ -552,8 +579,14 @@ public final class MonitorViewModel {
     public var currentBattery: BatterySnapshot?
     public var recentBatterySamples: [BatterySnapshot] = []
     public var liveTopApps: [AppSample] = []
-    /// Built-in display brightness 0...1 (nil = unknown / no built-in display). App Energy screen only.
+    /// Built-in display brightness 0...1 (nil = unknown / no built-in display). Updated only while popover or App Energy screen is visible.
     public var displayBrightness: Double?
+    public var showHighBrightnessNotice: Bool {
+        BrightnessEnergyRule.isSignificant(
+            brightness: displayBrightness,
+            onBattery: !(currentBattery?.isPluggedIn ?? true)
+        )
+    }
     /// Auto-detected categories per bundle ID for the current ranking.
     public var appCategories: [String: AppCategoryInfo] = [:]
     /// User-chosen category overrides (bundle ID → category), persisted in UserDefaults.
@@ -573,6 +606,8 @@ public final class MonitorViewModel {
             if isPopoverVisible {
                 syncSilentTelemetryToObservable()
                 refreshVisibleUIImmediately()
+            } else {
+                releaseUIDataIfHidden()
             }
             if isMonitoring { startMonitoringLoop() }
         }
@@ -583,9 +618,32 @@ public final class MonitorViewModel {
             if isDashboardVisible {
                 syncSilentTelemetryToObservable()
                 refreshVisibleUIImmediately()
+            } else {
+                releaseUIDataIfHidden()
             }
             if isMonitoring { startMonitoringLoop() }
         }
+    }
+
+    /// True while every built-in display is asleep (menu bar invisible) — background polling slows to 30 s.
+    @ObservationIgnored public var isDisplayAsleep: Bool = false
+    @ObservationIgnored private var lastProcessSampleUptime: TimeInterval = 0
+
+    /// Frees chart/ranking arrays and icon bitmaps once both the popover and dashboard are closed.
+    /// Everything is re-queried from SQLite the next time a window opens, so nothing is lost.
+    private func releaseUIDataIfHidden() {
+        guard !isDemoMode, !isAnyUIVisible else { return }
+        recentBatterySamples = []
+        liveTopApps = []
+        latestSilentTopApps = nil
+        batteryHistory = []
+        overviewTopApps = []
+        appSummaries = []
+        selectedAppSeries = []
+        runningAppCandidates = []
+        comparisonCandidates = []
+        comparisonOverlayPoints = []
+        iconCache.removeAll()
     }
     public var activeSectionName: String = "overview" {
         didSet {
@@ -762,15 +820,21 @@ public final class MonitorViewModel {
         }
     }
     /// Easter egg: unlocked by tapping the app icon in Preferences 5 times.
-    /// In-memory only — a full quit (Cmd+Q) locks it again. Closing windows does not.
+    /// Persisted in UserDefaults so relaunching the app keeps the unlocked state and mascot icon.
     public var easterEggUnlocked: Bool {
         didSet {
+            if !isDemoMode {
+                UserDefaults.standard.set(easterEggUnlocked, forKey: "IBatYou.easterEggUnlocked")
+            }
             if !easterEggUnlocked { menuBarMascotEnabled = false }
         }
     }
-    /// Shows the simplified mascot glyph in the menu bar instead of the battery symbol.
+    /// Shows the mascot glyph in the menu bar instead of the battery symbol (persisted across launches).
     public var menuBarMascotEnabled: Bool {
         didSet {
+            if !isDemoMode {
+                UserDefaults.standard.set(menuBarMascotEnabled, forKey: "IBatYou.menuBarMascot")
+            }
             onMenuBarUpdate?()
         }
     }
@@ -872,6 +936,7 @@ public final class MonitorViewModel {
     private let database: TelemetryDatabase?
     private let worker: TelemetryWorker
     private var monitoringTask: Task<Void, Never>?
+    private var powerSourceRefreshTask: Task<Void, Never>?
     private var iconCache: [String: NSImage] = [:]
     private var loopTick: Int = 0
     public let isDemoMode: Bool
@@ -890,13 +955,10 @@ public final class MonitorViewModel {
         }
 
         self.hideDockIcon = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.hideDockIcon")
-        // Easter egg is session-only. Drop any leftover keys from v1.1.0.
-        if !demoMode {
-            UserDefaults.standard.removeObject(forKey: "IBatYou.easterEggUnlocked")
-            UserDefaults.standard.removeObject(forKey: "IBatYou.menuBarMascot")
-        }
-        self.easterEggUnlocked = false
-        self.menuBarMascotEnabled = false
+        let savedUnlock = !demoMode && UserDefaults.standard.bool(forKey: "IBatYou.easterEggUnlocked")
+        let savedMascot = savedUnlock && UserDefaults.standard.bool(forKey: "IBatYou.menuBarMascot")
+        self.easterEggUnlocked = savedUnlock
+        self.menuBarMascotEnabled = savedMascot
 
         if !demoMode, let raw = UserDefaults.standard.dictionary(forKey: "IBatYou.categoryOverrides") as? [String: String] {
             self.categoryOverrides = raw.compactMapValues { AppCategory(rawValue: $0) }
@@ -1032,12 +1094,14 @@ public final class MonitorViewModel {
         startMonitoringLoop()
     }
 
+    public var menuBarBattery: BatterySnapshot? { latestSilentBattery ?? currentBattery }
+
     public var menuBarLabel: String {
-        formatMenuBarLabel(for: latestSilentBattery ?? currentBattery)
+        formatMenuBarLabel(for: menuBarBattery)
     }
 
     public var menuBarIconName: String {
-        formatMenuBarIcon(for: latestSilentBattery ?? currentBattery)
+        formatMenuBarIcon(for: menuBarBattery)
     }
 
     private func formatMenuBarLabel(for bat: BatterySnapshot?) -> String {
@@ -1056,7 +1120,7 @@ public final class MonitorViewModel {
 
     private func formatMenuBarIcon(for bat: BatterySnapshot?) -> String {
         guard let bat else { return "bolt.batteryblock" }
-        if bat.isCharging { return "battery.100percent.bolt" }
+        if bat.isCharging || bat.isPluggedIn || bat.adapterPowerW > 0.5 { return "battery.100percent.bolt" }
         switch bat.chargePercent {
         case 85...100: return "battery.100percent"
         case 60..<85: return "battery.75percent"
@@ -1118,9 +1182,13 @@ public final class MonitorViewModel {
                 guard let self else { break }
                 let visible = self.isAnyUIVisible
                 // Foreground: responsive 2s live refresh.
-                // Background: 5s coalesced E-core wakeup (1.2s tolerance lets macOS merge wakeups with system timers!).
-                let sleepSec = visible ? max(1.5, self.samplingIntervalSeconds) : max(5.0, self.samplingIntervalSeconds)
-                let toleranceMs = visible ? 180 : 1200
+                // Background: 5s E-core wakeup if showing live Watts/Temp, or 10s coalesced wakeup if showing %/Icon only.
+                // Display asleep → 30s; Low Power Mode → 2x slower. Plug/unplug is event-driven, so nothing is missed.
+                let baseBg: Double = self.menuBarStyle.showsLiveWattsInMenuBar ? 5.0 : 10.0
+                var bgInterval = ProcessInfo.processInfo.isLowPowerModeEnabled ? baseBg * 2.0 : baseBg
+                if self.isDisplayAsleep { bgInterval = max(bgInterval, 30.0) }
+                let sleepSec = visible ? max(1.5, self.samplingIntervalSeconds) : max(bgInterval, self.samplingIntervalSeconds)
+                let toleranceMs = visible ? 180 : Int(min(5000.0, sleepSec * 250.0))
                 try? await Task.sleep(for: .seconds(sleepSec), tolerance: .milliseconds(toleranceMs))
                 guard !Task.isCancelled else { break }
                 await self.runBackgroundTick(forceProcessSample: false, forceUIRefresh: false)
@@ -1171,27 +1239,42 @@ public final class MonitorViewModel {
 
         let uiVisible = isAnyUIVisible
         // Cumulative kernel counters (`ri_user_time`, `ri_energy_nj`) lose 0% accuracy over longer intervals!
-        // Foreground: sample processes every 2 ticks (~4s). Background (hidden): sample processes every 3 ticks (~12s)!
+        // Foreground: sample processes every 2 ticks (~4s). Background (hidden): time-based ~30s cadence
+        // (60s with display asleep, 45s in Low Power Mode) — the scan walks ~1000 PIDs, so it is the costliest step.
+        let nowUptime = ProcessInfo.processInfo.systemUptime
+        let bgProcessTarget: TimeInterval = isDisplayAsleep ? 60 : (ProcessInfo.processInfo.isLowPowerModeEnabled ? 45 : 30)
         let shouldSampleProcesses = forceProcessSample
             || loopTick <= 2
-            || (uiVisible ? (loopTick % 2 == 0) : (loopTick % 3 == 0))
+            || (uiVisible ? (loopTick % 2 == 0) : (nowUptime - lastProcessSampleUptime >= bgProcessTarget - 1.5))
+        if shouldSampleProcesses { lastProcessSampleUptime = nowUptime }
 
         let result = await worker.sampleAndPersist(
             trackedIDs: cachedTrackedIDs,
             includeProcesses: shouldSampleProcesses,
-            flushImmediately: uiVisible || forceUIRefresh
+            flushImmediately: uiVisible || forceUIRefresh,
+            computeLiveTopApps: uiVisible || forceUIRefresh
         )
 
         let prevLabel = menuBarLabel
         let prevIcon = menuBarIconName
+        let prevPercent = latestSilentBattery?.chargePercent
+        let prevOnPower = (latestSilentBattery?.isCharging == true)
+            || (latestSilentBattery?.isPluggedIn == true)
+            || ((latestSilentBattery?.adapterPowerW ?? 0) > 0.5)
 
         latestSilentBattery = result.battery
         if let top = result.liveTopApps {
             latestSilentTopApps = top
         }
 
+        let newOnPower = (result.battery?.isCharging == true)
+            || (result.battery?.isPluggedIn == true)
+            || ((result.battery?.adapterPowerW ?? 0) > 0.5)
+        let mascotNeedsRedraw = usesMascotMenuBarIcon
+            && (result.battery?.chargePercent != prevPercent || newOnPower != prevOnPower)
+
         // Only notify NSStatusItem if the visible menu bar text or icon actually changed!
-        if menuBarLabel != prevLabel || menuBarIconName != prevIcon || forceUIRefresh {
+        if menuBarLabel != prevLabel || menuBarIconName != prevIcon || mascotNeedsRedraw || forceUIRefresh {
             onMenuBarUpdate?()
         }
 
@@ -1210,7 +1293,7 @@ public final class MonitorViewModel {
         if let top = result.liveTopApps {
             liveTopApps = top
         }
-        if isDashboardVisible && activeSectionName == "apps" {
+        if isPopoverVisible || (isDashboardVisible && activeSectionName == "apps") {
             let b = await worker.readDisplayBrightness()
             if b != displayBrightness { displayBrightness = b }
         }
@@ -1250,6 +1333,40 @@ public final class MonitorViewModel {
         }
     }
 
+    /// Ultra-low-energy handler for macOS `IOPSNotificationCreateRunLoopSource` callbacks.
+    /// Debounces USB-C PD negotiation bursts (120 ms) and performs a battery-only read —
+    /// no process scanning, no SQLite disk flushes, and no UI queries when windows are hidden.
+    public func handlePowerSourceChange() {
+        guard !isDemoMode else { return }
+        powerSourceRefreshTask?.cancel()
+        powerSourceRefreshTask = Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, let self else { return }
+            guard let bat = await self.worker.sampleBatteryOnly() else { return }
+
+            let prevLabel = self.menuBarLabel
+            let prevIcon = self.menuBarIconName
+            let prevPercent = self.latestSilentBattery?.chargePercent
+            let prevOnPower = (self.latestSilentBattery?.isCharging == true)
+                || (self.latestSilentBattery?.isPluggedIn == true)
+                || ((self.latestSilentBattery?.adapterPowerW ?? 0) > 0.5)
+
+            self.latestSilentBattery = bat
+
+            let newOnPower = bat.isCharging || bat.isPluggedIn || bat.adapterPowerW > 0.5
+            let mascotNeedsRedraw = self.usesMascotMenuBarIcon
+                && (bat.chargePercent != prevPercent || newOnPower != prevOnPower)
+
+            if self.menuBarLabel != prevLabel || self.menuBarIconName != prevIcon || mascotNeedsRedraw {
+                self.onMenuBarUpdate?()
+            }
+
+            if self.isAnyUIVisible {
+                self.currentBattery = bat
+            }
+        }
+    }
+
     public func refreshVisibleUIImmediately() {
         if isDemoMode {
             refreshOverviewAnalytics()
@@ -1261,6 +1378,14 @@ public final class MonitorViewModel {
             guard let self else { return }
             if self.isPopoverVisible {
                 self.recentBatterySamples = await self.worker.fetchPopoverSparkline()
+                let prevNotice = self.showHighBrightnessNotice
+                let b = await self.worker.readDisplayBrightness()
+                if b != self.displayBrightness {
+                    self.displayBrightness = b
+                }
+                if self.showHighBrightnessNotice != prevNotice {
+                    self.onMenuBarUpdate?()
+                }
             }
             if self.isDashboardVisible {
                 switch self.activeSectionName {

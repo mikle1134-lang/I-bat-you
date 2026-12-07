@@ -1,5 +1,6 @@
 import AppKit
 import IBatYouCore
+import IOKit.ps
 import ServiceManagement
 import SwiftUI
 
@@ -108,6 +109,7 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
     private var trafficLightLock: TrafficLightLockController?
     private var windowVisibilityObservers: [NSObjectProtocol] = []
     private var sleepWakeObservers: [NSObjectProtocol] = []
+    private var powerSourceRunLoopSource: CFRunLoopSource?
 
     override init() {
         let demoMode = CommandLine.arguments.contains("--demo")
@@ -130,6 +132,7 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             self?.showDashboardWindow()
         }
         installSleepWakeTracking()
+        installPowerSourceTracking()
 
         if CommandLine.arguments.contains("--selftest-popover") {
             runPopoverSelfTest()
@@ -255,22 +258,24 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Confirms the easter egg stays in memory only: leftover UserDefaults keys are ignored,
-    /// toggling it on does not write them back, and window-close is not involved.
+    /// Confirms the easter egg unlock and mascot toggle persist in UserDefaults across relaunches.
     private func runSessionEggSelfTest() {
         let defaults = UserDefaults.standard
-        let launchLocked = !viewModel.easterEggUnlocked && !viewModel.menuBarMascotEnabled
-        defaults.removeObject(forKey: "IBatYou.easterEggUnlocked")
-        defaults.removeObject(forKey: "IBatYou.menuBarMascot")
+        let prevUnlock = defaults.object(forKey: "IBatYou.easterEggUnlocked")
+        let prevMascot = defaults.object(forKey: "IBatYou.menuBarMascot")
+        defer {
+            if let prevUnlock { defaults.set(prevUnlock, forKey: "IBatYou.easterEggUnlocked") } else { defaults.removeObject(forKey: "IBatYou.easterEggUnlocked") }
+            if let prevMascot { defaults.set(prevMascot, forKey: "IBatYou.menuBarMascot") } else { defaults.removeObject(forKey: "IBatYou.menuBarMascot") }
+        }
         viewModel.easterEggUnlocked = true
         viewModel.menuBarMascotEnabled = true
         let inMemoryOn = viewModel.usesMascotMenuBarIcon
-        let wroteUnlock = defaults.object(forKey: "IBatYou.easterEggUnlocked") != nil
-        let wroteMascot = defaults.object(forKey: "IBatYou.menuBarMascot") != nil
+        let wroteUnlock = defaults.bool(forKey: "IBatYou.easterEggUnlocked")
+        let wroteMascot = defaults.bool(forKey: "IBatYou.menuBarMascot")
         viewModel.easterEggUnlocked = false
         let mascotFollowsLock = !viewModel.menuBarMascotEnabled && !viewModel.usesMascotMenuBarIcon
-        let ok = launchLocked && inMemoryOn && !wroteUnlock && !wroteMascot && mascotFollowsLock
-        print("SESSION_EGG_SELFTEST launchLocked=\(launchLocked) inMemoryOn=\(inMemoryOn) wroteUnlock=\(wroteUnlock) wroteMascot=\(wroteMascot) mascotFollowsLock=\(mascotFollowsLock)")
+        let ok = inMemoryOn && wroteUnlock && wroteMascot && mascotFollowsLock
+        print("SESSION_EGG_SELFTEST inMemoryOn=\(inMemoryOn) wroteUnlock=\(wroteUnlock) wroteMascot=\(wroteMascot) mascotFollowsLock=\(mascotFollowsLock)")
         print(ok ? "SESSION_EGG_SELFTEST PASS" : "SESSION_EGG_SELFTEST FAIL")
         exit(ok ? 0 : 1)
     }
@@ -455,6 +460,10 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             wsNC.removeObserver(token)
         }
         sleepWakeObservers.removeAll()
+        if let src = powerSourceRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .defaultMode)
+            powerSourceRunLoopSource = nil
+        }
         trafficLightLock?.tearDown()
         menuBarController?.tearDown()
     }
@@ -479,7 +488,46 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
                 self?.viewModel.handleSystemDidWake()
             }
         }
-        sleepWakeObservers.append(contentsOf: [sleepToken, wakeToken])
+        // Display sleep/wake (Mac stays awake, e.g. music): menu bar is invisible, so poll at 30s.
+        let screenOff = wsNC.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.viewModel.isDisplayAsleep = true
+            }
+        }
+        let screenOn = wsNC.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.viewModel.isDisplayAsleep = false
+                self.viewModel.handlePowerSourceChange()
+                if self.viewModel.isMonitoring { self.viewModel.startMonitoringLoop() }
+            }
+        }
+        sleepWakeObservers.append(contentsOf: [sleepToken, wakeToken, screenOff, screenOn])
+    }
+
+    /// Event-driven kernel callback (0% idle CPU) that fires immediately when AC power is plugged or unplugged,
+    /// so the menu bar icon switches to green + lightning bolt right away without waiting for the next timer tick.
+    private func installPowerSourceTracking() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        let callback: IOPowerSourceCallbackType = { ctx in
+            guard let ctx else { return }
+            let delegate = Unmanaged<IBatYouAppDelegate>.fromOpaque(ctx).takeUnretainedValue()
+            Task { @MainActor in
+                delegate.viewModel.handlePowerSourceChange()
+            }
+        }
+        if let src = IOPSNotificationCreateRunLoopSource(callback, context)?.takeRetainedValue() {
+            CFRunLoopAddSource(CFRunLoopGetMain(), src, .defaultMode)
+            powerSourceRunLoopSource = src
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -554,9 +602,10 @@ final class IBatYouAppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self, weak window] _ in
             MainActor.assumeIsolated {
-                self?.viewModel.isDashboardVisible = false
-                // Release Dashboard SwiftUI view hierarchy & Metal chart textures while closed in menu bar!
+                // Tear down the SwiftUI hierarchy FIRST so releasing the view-model arrays below
+                // never triggers a wasted re-render of a window that is closing.
                 window?.contentViewController = nil
+                self?.viewModel.isDashboardVisible = false
                 MemoryTrim.scheduleAfterUIClose()
             }
         }

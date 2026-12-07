@@ -42,6 +42,10 @@ public final class ProcessEnergyCollector: @unchecked Sendable {
     private var reusableAccumulators: [String: BundleAccumulator] = [:]
     private var lastSampleUptime: TimeInterval?
     private var bundleInfoCache: [String: BundleIdentity] = [:]
+    /// `NSWorkspace.runningApplications` is an expensive LaunchServices round-trip; the GUI-app PID map
+    /// is cached for 60 s (apps launched in between still resolve via their executable path).
+    private var cachedWorkspaceMap: [pid_t: BundleIdentity] = [:]
+    private var cachedWorkspaceMapUptime: TimeInterval = -.infinity
     private var pidBuffer: [pid_t] = [pid_t](repeating: 0, count: 2048)
     private var pathBuffer: [CChar] = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
     private let machTimeToSeconds: Double
@@ -163,19 +167,24 @@ public final class ProcessEnergyCollector: @unchecked Sendable {
         }
 
         if !newPIDsNeedingResolution.isEmpty {
-            var wsMap: [pid_t: BundleIdentity] = [:]
-            for app in NSWorkspace.shared.runningApplications {
-                guard app.activationPolicy == .regular,
-                      let bundleID = app.bundleIdentifier,
-                      !bundleID.isEmpty else { continue }
-                let path = app.bundleURL?.path
-                wsMap[app.processIdentifier] = BundleIdentity(
-                    bundleID: bundleID,
-                    displayName: app.localizedName ?? bundleID,
-                    bundlePath: path,
-                    isPrimaryUserApp: AppClassification.isPrimaryUserApplication(bundleID: bundleID, bundlePath: path)
-                )
+            if currentUptime - cachedWorkspaceMapUptime > 60.0 {
+                var map: [pid_t: BundleIdentity] = [:]
+                for app in NSWorkspace.shared.runningApplications {
+                    guard app.activationPolicy == .regular,
+                          let bundleID = app.bundleIdentifier,
+                          !bundleID.isEmpty else { continue }
+                    let path = app.bundleURL?.path
+                    map[app.processIdentifier] = BundleIdentity(
+                        bundleID: bundleID,
+                        displayName: app.localizedName ?? bundleID,
+                        bundlePath: path,
+                        isPrimaryUserApp: AppClassification.isPrimaryUserApplication(bundleID: bundleID, bundlePath: path)
+                    )
+                }
+                cachedWorkspaceMap = map
+                cachedWorkspaceMapUptime = currentUptime
             }
+            let wsMap = cachedWorkspaceMap
 
             for (pid, rusage) in newPIDsNeedingResolution {
                 let identity = resolveNewPIDIdentity(pid: pid, workspaceByPID: wsMap)
@@ -317,11 +326,17 @@ public final class ProcessEnergyCollector: @unchecked Sendable {
         pid: pid_t,
         workspaceByPID: [pid_t: BundleIdentity]
     ) -> BundleIdentity {
-        if let ws = workspaceByPID[pid] {
-            return ws
-        }
-
         let directPath = readProcessPathUnlocked(pid: pid)
+
+        // The workspace map may be up to 60 s old, so guard against PID reuse: only trust a hit
+        // whose executable actually lives inside the cached app bundle.
+        if let ws = workspaceByPID[pid] {
+            if let directPath, let bundlePath = ws.bundlePath, !directPath.hasPrefix(bundlePath) {
+                // stale entry — fall through to path-based resolution
+            } else {
+                return ws
+            }
+        }
         if let directPath, let appPath = Self.extractAppBundlePath(from: directPath) {
             return cachedBundleIdentity(forAppPath: appPath)
         }

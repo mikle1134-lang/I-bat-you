@@ -218,31 +218,38 @@ private struct AppRankingRowView: View, Equatable {
     }
 }
 
-/// Standalone "화면 밝기가 에너지를 많이 사용 중" banner. Shown only on battery when the
+/// Standalone high-brightness energy notice. Shown only on battery when the
 /// built-in display is at ≥ 75%; otherwise the view is omitted (no empty bar).
-private struct BrightnessEnergyNotice: View {
+struct BrightnessEnergyNotice: View {
     let brightness: Double
     let language: AppLanguage
 
     private var en: Bool { language == .english }
 
     var body: some View {
+        let pct = Int((brightness * 100).rounded())
         HStack(alignment: .center, spacing: 8) {
             Image(systemName: "sun.max.fill")
                 .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.yellow)
-            Text(en ? "Display brightness is using significant energy" : "화면 밝기가 에너지를 많이 사용 중")
+                .foregroundStyle(.orange)
+            Text(
+                en
+                    ? "Brightness \(pct)% · High energy use"
+                    : "화면 밝기 \(pct)% · 에너지 소모 높음"
+            )
                 .font(.system(size: 13, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-            Text("\(Int((brightness * 100).rounded()))%")
-                .font(.system(size: 13, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .fixedSize()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color.yellow.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(Color.yellow.opacity(0.16), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.orange.opacity(0.24), lineWidth: 0.8)
+        )
         .help(en
               ? "On battery, a built-in display at 75% or brighter typically draws several watts on its own. Lowering brightness saves energy."
               : "배터리 사용 중일 때 내장 화면 밝기가 75% 이상이면 화면만으로도 몇 W를 씁니다. 밝기를 낮추면 배터리가 오래갑니다.")
@@ -459,10 +466,16 @@ struct AppInspectorView: View {
                         )
 
                         detailMetricCard(
-                            title: vm.tr("실제 배터리 감소", "Battery Used"),
-                            primary: MetricFormatter.formatBatteryUsagePercent(wh: app.totalEnergyWh, fullBatteryWh: vm.fullBatteryWh),
+                            title: vm.tr("배터리 잔량 감소", "Battery Drain"),
+                            primary: Self.formatBatteryDrainPoints(wh: app.totalEnergyWh, fullBatteryWh: vm.fullBatteryWh),
                             secondary: String(format: vm.tr("최대 %.1f W", "Peak %.1f W"), app.peakPowerW),
                             tint: .primary
+                        )
+                        .help(
+                            vm.tr(
+                                "완충(100%) 배터리 잔량 기준으로 감소한 수치입니다. (예: -1.4%p = 50.0% → 48.6%)",
+                                "Battery percentage points drained from a full 100% charge (e.g. -1.4%p = 50.0% → 48.6%)."
+                            )
                         )
 
                         detailMetricCard(
@@ -524,6 +537,13 @@ struct AppInspectorView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.background, in: RoundedRectangle(cornerRadius: 14))
         }
+    }
+
+    private static func formatBatteryDrainPoints(wh: Double, fullBatteryWh: Double) -> String {
+        let raw = MetricFormatter.formatBatteryUsagePercent(wh: wh, fullBatteryWh: fullBatteryWh)
+        if raw == "0%" { return "0%p" }
+        if raw.hasPrefix("<") { return raw + "p" }
+        return "-" + raw + "p"
     }
 
     private func detailMetricCard(title: String, primary: String, secondary: String, tint: Color) -> some View {

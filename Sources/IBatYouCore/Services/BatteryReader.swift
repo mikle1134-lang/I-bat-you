@@ -165,7 +165,12 @@ public final class BatteryReader: @unchecked Sendable {
         let mainDict: [String: Any]?
         let packDict: [String: Any]?
 
+        let cachedWasPlugged = cachedMainDict.flatMap { Self.boolValue($0["ExternalConnected"]) }
+        let livePlugged = (instantSMC.adapterW ?? 0) > 1.0
+        let plugStateChanged = (cachedWasPlugged != nil) && (cachedWasPlugged != livePlugged)
+
         if allowCachedGasGauge,
+           !plugStateChanged,
            let cachedMain = cachedMainDict,
            (uptime - lastGasGaugeFetchUptime) < 15.0 {
             mainDict = cachedMain

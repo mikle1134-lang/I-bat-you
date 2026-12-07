@@ -571,7 +571,12 @@ struct DashboardView: View {
                                     Toggle(vm.tr("배터리 대신 메뉴바에 표시", "Show in menu bar instead of battery"), isOn: $vm.menuBarMascotEnabled)
                                         .toggleStyle(.switch)
                                         .font(.system(size: 14))
-                                    Image(nsImage: MenuBarMascotGlyph.image())
+                                    Image(nsImage: MenuBarMascotGlyph.image(
+                                        percent: vm.currentBattery?.chargePercent ?? 80,
+                                        isCharging: (vm.currentBattery?.isCharging == true)
+                                            || (vm.currentBattery?.isPluggedIn == true)
+                                            || ((vm.currentBattery?.adapterPowerW ?? 0) > 0.5)
+                                    ))
                                         .resizable()
                                         .scaledToFit()
                                         .frame(height: 20)
@@ -652,7 +657,7 @@ struct DashboardView: View {
     // MARK: - About footer (hosts the easter egg: tap the icon 5 times)
 
     private var appVersionText: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3.1"
     }
 
     private var aboutFooter: some View {

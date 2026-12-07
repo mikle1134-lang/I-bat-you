@@ -14,6 +14,18 @@ private final class AnimationContainerView: NSView {
     override var isFlipped: Bool { false }
 }
 
+/// `NSHostingView` that reports whenever SwiftUI invalidates its intrinsic size (sparkline, top-app rows or
+/// the brightness banner arriving after the panel was first measured), so the panel can be re-fitted.
+@MainActor
+private final class SizeReportingHostingView: NSHostingView<MenuBarPopoverView> {
+    var onIntrinsicSizeInvalidated: (() -> Void)?
+
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        onIntrinsicSizeInvalidated?()
+    }
+}
+
 /// Reusable AppKit container that pairs a single `NSVisualEffectView` (masked and layer-clipped
 /// to `24pt` continuous rounded corners) with the SwiftUI `MenuBarPopoverView` and a clean
 /// rounded `CGPath` drop shadow — guaranteeing zero grey corner halos and zero bottom clipping.
@@ -23,6 +35,12 @@ final class GlassPopoverHostView: NSView {
     let clipView = NSView()
     let visualEffectView = NSVisualEffectView()
     let hostingView: NSHostingView<MenuBarPopoverView>
+    private let sizeReporter: SizeReportingHostingView
+
+    /// Fired (coalesced, next run-loop turn) when the SwiftUI content's natural size changed after layout.
+    var onContentSizeChange: (() -> Void)?
+    private var isMeasuring = false
+    private var pendingRefit = false
 
     let cardWidth: CGFloat = MenuBarPopoverView.cardWidth
     let cornerRadius: CGFloat = MenuBarPopoverView.cornerRadius
@@ -33,8 +51,20 @@ final class GlassPopoverHostView: NSView {
     override var isFlipped: Bool { false }
 
     init(rootView: MenuBarPopoverView, blendingMode: NSVisualEffectView.BlendingMode = .behindWindow) {
-        self.hostingView = NSHostingView(rootView: rootView)
+        let reporter = SizeReportingHostingView(rootView: rootView)
+        self.sizeReporter = reporter
+        self.hostingView = reporter
         super.init(frame: .zero)
+
+        reporter.onIntrinsicSizeInvalidated = { [weak self] in
+            guard let self, !self.isMeasuring, !self.pendingRefit else { return }
+            self.pendingRefit = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.pendingRefit = false
+                self.onContentSizeChange?()
+            }
+        }
 
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
@@ -87,6 +117,8 @@ final class GlassPopoverHostView: NSView {
     /// and the rounded shadow path so the bottom is never clipped.
     @discardableResult
     func updateLayoutForFittingSize() -> NSSize {
+        isMeasuring = true
+        defer { isMeasuring = false }
         hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
 
@@ -174,8 +206,12 @@ final class MenuBarPanelController: NSObject {
     private var localEventMonitor: Any?
     private var lastStatusLabel: String = ""
     private var lastStatusIcon: String = ""
+    private var lastMascotPercent: Int = -1
+    private var lastMascotCharging: Bool = false
     private var lastMeasuredTotalSize: NSSize = .zero
     private var lastVisibleTopAppCount: Int = -1
+    private var lastPopoverShowedBatteryCard: Bool = false
+    private var lastPopoverShowedBrightnessNotice: Bool = false
     private let statusFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize - 1, weight: .medium)
     private var statusSymbolCache: [String: NSImage] = [:]
 
@@ -209,6 +245,7 @@ final class MenuBarPanelController: NSObject {
             button.action = #selector(handleStatusItemClick(_:))
             button.sendAction(on: [.leftMouseDown])
             button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
         }
         statusItem = item
         updateStatusItemAppearance(force: true)
@@ -223,6 +260,9 @@ final class MenuBarPanelController: NSObject {
             }
         )
         let host = GlassPopoverHostView(rootView: popoverView, blendingMode: .behindWindow)
+        host.onContentSizeChange = { [weak self] in
+            self?.refitPanelIfNeeded()
+        }
         let initialSize = host.updateLayoutForFittingSize()
         self.lastMeasuredTotalSize = initialSize
         let rect = NSRect(origin: .zero, size: initialSize)
@@ -259,11 +299,29 @@ final class MenuBarPanelController: NSObject {
         self.glassHost = host
     }
 
+    /// Re-measures the SwiftUI content and resizes/repositions the open panel when its natural height
+    /// changed (data arriving after open). Prevents the top/bottom of the card from being clipped.
+    private func refitPanelIfNeeded() {
+        guard state == .open || state == .opening, let host = glassHost else { return }
+        let newSize = host.updateLayoutForFittingSize()
+        if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
+            lastMeasuredTotalSize = newSize
+            positionPanelUnderStatusItem(totalSize: newSize)
+        }
+    }
+
     private func handleTelemetryTick() {
         updateStatusItemAppearance(force: false)
         let currentTopCount = min(4, viewModel.liveTopApps.count)
-        if state == .open, let host = glassHost, currentTopCount != lastVisibleTopAppCount {
+        let showsBatteryCard = !viewModel.menuBarStyle.showsBatteryPercentInMenuBar
+        let showsBrightnessNotice = viewModel.showHighBrightnessNotice
+        if state == .open, let host = glassHost,
+           (currentTopCount != lastVisibleTopAppCount
+                || showsBatteryCard != lastPopoverShowedBatteryCard
+                || showsBrightnessNotice != lastPopoverShowedBrightnessNotice) {
             lastVisibleTopAppCount = currentTopCount
+            lastPopoverShowedBatteryCard = showsBatteryCard
+            lastPopoverShowedBrightnessNotice = showsBrightnessNotice
             let newSize = host.updateLayoutForFittingSize()
             if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
                 lastMeasuredTotalSize = newSize
@@ -276,14 +334,21 @@ final class MenuBarPanelController: NSObject {
         guard let button = statusItem?.button else { return }
         let iconName = viewModel.menuBarIconName
         let label = viewModel.menuBarLabel
+        let battery = viewModel.menuBarBattery
+        let mascotPercent = battery?.chargePercent ?? 0
+        let mascotCharging = (battery?.isCharging == true) || (battery?.isPluggedIn == true) || ((battery?.adapterPowerW ?? 0) > 0.5)
 
-        // Easter-egg mascot (full-color app-icon artwork, cached) replaces the battery symbol.
+        // Easter-egg mascot (full-color character + fill-gauge battery, cached per charge state)
+        // replaces the SF Symbol. The glyph is redrawn only when percent or charging changes.
         let usesMascot = viewModel.usesMascotMenuBarIcon
         let effectiveIcon = usesMascot ? "ibatyou.mascot" : iconName
-        if force || effectiveIcon != lastStatusIcon {
+        let mascotChanged = usesMascot && (mascotPercent != lastMascotPercent || mascotCharging != lastMascotCharging)
+        if force || effectiveIcon != lastStatusIcon || mascotChanged {
             lastStatusIcon = effectiveIcon
+            lastMascotPercent = mascotPercent
+            lastMascotCharging = mascotCharging
             if usesMascot {
-                button.image = MenuBarMascotGlyph.image()
+                button.image = MenuBarMascotGlyph.image(percent: mascotPercent, isCharging: mascotCharging)
             } else if let cached = statusSymbolCache[iconName] {
                 button.image = cached
             } else if let symbol = NSImage(systemSymbolName: iconName, accessibilityDescription: "I bat you") {
@@ -298,8 +363,34 @@ final class MenuBarPanelController: NSObject {
             if label.isEmpty {
                 button.attributedTitle = NSAttributedString(string: "")
             } else {
-                button.attributedTitle = NSAttributedString(string: " " + label, attributes: [.font: statusFont])
+                // No leading space: imageHugsTitle + a 2pt gap in tightenStatusItemLength()
+                // already separate the glyph from the text.
+                button.attributedTitle = NSAttributedString(string: label, attributes: [.font: statusFont])
             }
+        }
+
+        tightenStatusItemLength(force: force)
+    }
+
+    /// Match neighboring menu-bar extras: `variableLength` plus the default
+    /// `NSStatusBarButton` insets left a noticeable gap on both sides of our item.
+    /// Pin the length to the image + title plus a tight 3pt side inset (and a 2pt
+    /// image-to-title gap), which is close to system items like Wi-Fi.
+    private func tightenStatusItemLength(force: Bool) {
+        guard let item = statusItem, let button = item.button else { return }
+        let imageW = button.image?.size.width ?? 0
+        let titleW = button.attributedTitle.string.isEmpty ? 0 : ceil(button.attributedTitle.size().width)
+        let gap: CGFloat = (imageW > 0 && titleW > 0) ? 2 : 0
+        let side: CGFloat = 0
+        let width = ceil(imageW + gap + titleW + side * 2)
+        if force || abs(item.length - width) > 0.5 {
+            item.length = width
+        }
+        if force {
+            let bounds = button.bounds
+            let line = "length=\(item.length) imageW=\(imageW) titleW=\(titleW) gap=\(gap) side=\(side) buttonBounds=\(bounds.width)x\(bounds.height)\n"
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("ibatyou-status-item-width.txt")
+            try? line.write(to: url, atomically: true, encoding: .utf8)
         }
     }
 
@@ -334,6 +425,8 @@ final class MenuBarPanelController: NSObject {
         host.visualEffectView.state = .active
         if state == .closed {
             lastVisibleTopAppCount = min(4, viewModel.liveTopApps.count)
+            lastPopoverShowedBatteryCard = !viewModel.menuBarStyle.showsBatteryPercentInMenuBar
+            lastPopoverShowedBrightnessNotice = viewModel.showHighBrightnessNotice
             let measuredSize = host.updateLayoutForFittingSize()
             lastMeasuredTotalSize = measuredSize
             positionPanelUnderStatusItem(totalSize: measuredSize)
@@ -350,6 +443,13 @@ final class MenuBarPanelController: NSObject {
         animate(layer: layer, expand: true) { [weak self] in
             guard let self, self.state == .opening else { return }
             self.state = .open
+        }
+
+        // Safety net: data (sparkline, top apps, brightness) lands shortly after open. Re-fit once or twice.
+        for delay in [0.25, 0.9] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.refitPanelIfNeeded()
+            }
         }
     }
 
