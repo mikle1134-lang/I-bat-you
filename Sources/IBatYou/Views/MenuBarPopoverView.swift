@@ -125,13 +125,19 @@ struct MenuBarPopoverView: View {
             if isCharging {
                 HStack(spacing: 3) {
                     Image(systemName: "bolt.fill")
-                        .font(.system(size: 10, weight: .bold))
-                    Text(vm.tr("충전 중", "Charging"))
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .bold))
+                    if adapterW > 0.5 {
+                        Text(vm.tr(String(format: "충전 +%.0fW", adapterW), String(format: "+%.0fW", adapterW)))
+                            .font(.system(size: 12.5, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                    } else {
+                        Text(vm.tr("충전 중", "Charging"))
+                            .font(.system(size: 12, weight: .semibold))
+                    }
                 }
                 .foregroundStyle(AppTheme.green)
                 .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .minimumScaleFactor(0.85)
             } else {
                 Text(vm.tr("배터리", "Battery"))
                     .font(.system(size: 12, weight: .medium))
@@ -140,31 +146,14 @@ struct MenuBarPopoverView: View {
                     .minimumScaleFactor(0.8)
             }
 
-            HStack(alignment: .center, spacing: 5) {
-                Text(bat.map { "\($0.chargePercent)%" } ?? "--")
-                    .font(.system(size: 19, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(tint)
-                    .contentTransition(.numericText())
-                    .animation(.snappy(duration: 0.24), value: percent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-
-                if isCharging && adapterW > 0.5 {
-                    Text(String(format: "+%.0fW", adapterW))
-                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(AppTheme.green)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(
-                            AppTheme.green.opacity(colorScheme == .dark ? 0.22 : 0.14),
-                            in: Capsule()
-                        )
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                }
-            }
+            Text(bat.map { "\($0.chargePercent)%" } ?? "--")
+                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .contentTransition(.numericText())
+                .animation(.snappy(duration: 0.24), value: percent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 11)
