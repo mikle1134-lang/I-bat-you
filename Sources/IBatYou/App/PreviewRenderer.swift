@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import IBatYouCore
 import SwiftUI
 
 /// Renders live SwiftUI screens of IBatYou! to crisp Retina PNG files via an offscreen AppKit
@@ -33,6 +34,52 @@ enum PreviewRenderer {
             to: dirURL.appendingPathComponent("1_menubar_popover.png"),
             lightMode: true
         )
+
+        // 1b. Charging state popover preview (Light + Dark, KO) to showcase 3rd tile charging W + %
+        if let origBat = vm.currentBattery {
+            vm.currentBattery = BatterySnapshot(
+                timestamp: origBat.timestamp,
+                chargePercent: 64,
+                isCharging: true,
+                isPluggedIn: true,
+                cycleCount: origBat.cycleCount,
+                temperatureC: 31.4,
+                voltageV: origBat.voltageV,
+                amperageA: 2.8,
+                batteryPowerW: 28.5,
+                systemPowerW: 6.7,
+                adapterPowerW: 35.2,
+                adapterMaxWatts: 67,
+                healthPercent: origBat.healthPercent,
+                currentCapacityMAh: origBat.currentCapacityMAh,
+                maxCapacityMAh: origBat.maxCapacityMAh,
+                designCapacityMAh: origBat.designCapacityMAh,
+                timeRemainingMinutes: 42
+            )
+            try renderPopoverHostPreview(
+                vm: vm,
+                to: dirURL.appendingPathComponent("1_menubar_popover_charging.png"),
+                lightMode: true
+            )
+            try renderPopoverHostPreview(
+                vm: vm,
+                to: dirURL.appendingPathComponent("1_menubar_popover_charging_dark.png"),
+                lightMode: false
+            )
+            // Also preview active A/B measurement banner under the power sparkline
+            let prevSlot = vm.activeExperimentSlot
+            let prevDur = vm.activeExperimentDurationSeconds
+            vm.activeExperimentSlot = "A"
+            vm.activeExperimentDurationSeconds = 4980 // 1h 23m
+            try renderPopoverHostPreview(
+                vm: vm,
+                to: dirURL.appendingPathComponent("1_menubar_popover_recording.png"),
+                lightMode: true
+            )
+            vm.activeExperimentSlot = prevSlot
+            vm.activeExperimentDurationSeconds = prevDur
+            vm.currentBattery = origBat
+        }
 
         // 2. Dashboard Overview (Power W & Temp °C charts) — rendered in Light Mode at min-width 940
         try renderView(

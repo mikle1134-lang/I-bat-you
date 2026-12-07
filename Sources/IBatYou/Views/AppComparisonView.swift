@@ -435,9 +435,35 @@ struct AppComparisonView: View {
 
                 if let m = metrics, m.sampleCount > 0 {
                     let dur = MetricFormatter.formatDuration(seconds: m.activeDurationSeconds, language: vm.language)
-                    Text(vm.language == .english ? "\(dur) active" : "\(dur) 사용")
-                        .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Text(vm.language == .english ? "\(dur) active" : "\(dur) 사용")
+                            .font(.system(size: 13, weight: .medium, design: .rounded).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
+                        if slot == "B", isRecordingThis,
+                           let targetA = vm.comparisonMetricsA?.activeDurationSeconds, targetA > 0 {
+                            let rem = max(0, targetA - m.activeDurationSeconds)
+                            if rem <= 0 {
+                                Text(vm.tr("· 완료", "· Done"))
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(AppTheme.green)
+                                    .lineLimit(1)
+                            } else {
+                                let remText = MetricFormatter.formatDuration(seconds: rem, language: vm.language)
+                                Text(vm.tr("· 남은 \(remText)", "· \(remText) left"))
+                                    .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(accent)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } else if slot == "B", isRecordingThis,
+                          let targetA = vm.comparisonMetricsA?.activeDurationSeconds, targetA > 0 {
+                    let remText = MetricFormatter.formatDuration(seconds: targetA, language: vm.language)
+                    Text(vm.tr("남은 \(remText)", "\(remText) left"))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(accent)
                         .lineLimit(1)
                 } else {
                     Text(vm.tr("기록 없음", "No data"))

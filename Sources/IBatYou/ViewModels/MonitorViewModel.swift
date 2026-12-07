@@ -4,6 +4,7 @@ import IBatYouCore
 import Observation
 import ServiceManagement
 import UniformTypeIdentifiers
+import UserNotifications
 
 public enum MenuBarDisplayStyle: String, CaseIterable, Identifiable, Sendable {
     case wattsAndPercent = "전력 + 잔량"
@@ -268,6 +269,20 @@ private actor TelemetryWorker {
         flushPendingWrites()
         guard let database else { return [] }
         return (try? database.fetchBatteryHistory(from: now.addingTimeInterval(-15 * 60), to: now, maxPoints: 240)) ?? []
+    }
+
+    /// Reads the exact active (running) duration for the active A/B experiment slot from SQLite,
+    /// matching the Dashboard's `AppComparisonView` duration 1:1 (excluding Mac sleep / closed time).
+    func fetchActiveExperimentDuration(bundleID: String, from start: Date, to end: Date, defaultInterval: Double) -> Double? {
+        guard let database, !bundleID.isEmpty else { return nil }
+        return (try? database.fetchAppComparisonMetrics(
+            bundleID: bundleID,
+            fallbackName: bundleID,
+            fallbackPath: nil,
+            from: start,
+            to: end,
+            defaultIntervalSeconds: defaultInterval
+        ))?.activeDurationSeconds
     }
 
     /// Merges any non-primary (`exec` / daemon / Terminal / system) rows in `[AppPeriodSummary]`
@@ -635,7 +650,8 @@ public final class MonitorViewModel {
         guard !isDemoMode, !isAnyUIVisible else { return }
         recentBatterySamples = []
         liveTopApps = []
-        latestSilentTopApps = nil
+        // Keep `latestSilentTopApps` (just 3 tiny structs, <1 KB) so reopening the popover
+        // renders the top-3 rows on frame 1 with zero empty flash or height jump!
         batteryHistory = []
         overviewTopApps = []
         appSummaries = []
@@ -783,7 +799,13 @@ public final class MonitorViewModel {
     }
     public var comparisonMetricsA: AppComparisonMetrics?
     public var comparisonMetricsB: AppComparisonMetrics?
+    public var activeExperimentDurationSeconds: Double?
+    /// When recording slot `"B"`, holds slot `"A"`'s actual active duration so we can show remaining time
+    /// and notify 5 minutes before completion and upon completion.
+    public var activeExperimentTargetSeconds: Double?
     public var comparisonOverlayPoints: [NormalizedComparisonPoint] = []
+    @ObservationIgnored private var didNotifyB5MinLeft: Bool = false
+    @ObservationIgnored private var didNotifyBComplete: Bool = false
 
     // Status & settings
     public var isMonitoring: Bool = true {
@@ -1072,6 +1094,8 @@ public final class MonitorViewModel {
         if tsEndB > 0 { self.compareEndB = Date(timeIntervalSince1970: tsEndB) }
 
         self.activeExperimentSlot = defaults.string(forKey: "IBatYou.activeExperimentSlot")
+        self.didNotifyB5MinLeft = defaults.bool(forKey: "IBatYou.didNotifyB5MinLeft")
+        self.didNotifyBComplete = defaults.bool(forKey: "IBatYou.didNotifyBComplete")
 
         var openedDB: TelemetryDatabase?
         do {
@@ -1157,6 +1181,30 @@ public final class MonitorViewModel {
         let now = Date()
         let end = (activeExperimentSlot == "B") ? now : compareEndB
         return comparePresetB.dateInterval(now: now, customStart: compareStartB, customEnd: end)
+    }
+
+    /// Summary of the currently active A/B measurement slot (`"A"` or `"B"`), if any,
+    /// for compact display inside the menu bar popover (using actual running duration, not wall-clock time).
+    public var activeExperimentSummary: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?)? {
+        guard let slot = activeExperimentSlot, slot == "A" || slot == "B" else { return nil }
+        let bundleID = (slot == "A") ? compareAppABundleID : compareAppBBundleID
+        guard !bundleID.isEmpty else { return nil }
+        let liveMatch = liveTopApps.first(where: { $0.bundleID == bundleID })
+            ?? latestSilentTopApps?.first(where: { $0.bundleID == bundleID })
+        let trackedMatch = trackedApps.first(where: { $0.bundleID == bundleID })
+        let infoMatch = comparisonAppInfo(for: bundleID)
+        let appName = liveMatch?.appName
+            ?? infoMatch?.displayName
+            ?? trackedMatch?.displayName
+            ?? bundleID.components(separatedBy: ".").last
+            ?? bundleID
+        let bundlePath = liveMatch?.bundlePath ?? infoMatch?.bundlePath ?? trackedMatch?.bundlePath
+        let activeSec = activeExperimentDurationSeconds
+            ?? ((slot == "A") ? comparisonMetricsA?.activeDurationSeconds : comparisonMetricsB?.activeDurationSeconds)
+        let targetSec: Double? = (slot == "B")
+            ? (activeExperimentTargetSeconds ?? comparisonMetricsA?.activeDurationSeconds)
+            : nil
+        return (slot, bundleID, appName, bundlePath, activeSec, targetSec, liveMatch?.estimatedPowerW)
     }
 
     public var fullBatteryWh: Double {
@@ -1252,7 +1300,7 @@ public final class MonitorViewModel {
             trackedIDs: cachedTrackedIDs,
             includeProcesses: shouldSampleProcesses,
             flushImmediately: uiVisible || forceUIRefresh,
-            computeLiveTopApps: uiVisible || forceUIRefresh
+            computeLiveTopApps: shouldSampleProcesses
         )
 
         let prevLabel = menuBarLabel
@@ -1276,6 +1324,12 @@ public final class MonitorViewModel {
         // Only notify NSStatusItem if the visible menu bar text or icon actually changed!
         if menuBarLabel != prevLabel || menuBarIconName != prevIcon || mascotNeedsRedraw || forceUIRefresh {
             onMenuBarUpdate?()
+        }
+
+        // When recording slot B, check progress against A's measured duration on each process tick
+        // (~30s in background, 0 extra wakeups) to fire 5-min-left and completion notifications.
+        if shouldSampleProcesses, activeExperimentSlot == "B" {
+            await checkActiveBProgressAndNotify()
         }
 
         // When all windows are hidden, perform ZERO @Observable SwiftUI property mutations and ZERO SELECT queries!
@@ -1378,6 +1432,35 @@ public final class MonitorViewModel {
             guard let self else { return }
             if self.isPopoverVisible {
                 self.recentBatterySamples = await self.worker.fetchPopoverSparkline()
+                if let slot = self.activeExperimentSlot, slot == "A" || slot == "B" {
+                    let bid = (slot == "A") ? self.compareAppABundleID : self.compareAppBBundleID
+                    let interval = (slot == "A") ? self.compareDateIntervalA : self.compareDateIntervalB
+                    let defInt = max(4.0, self.samplingIntervalSeconds * 2.0)
+                    if let sec = await self.worker.fetchActiveExperimentDuration(
+                        bundleID: bid,
+                        from: interval.start,
+                        to: interval.end,
+                        defaultInterval: defInt
+                    ) {
+                        self.activeExperimentDurationSeconds = sec
+                    }
+                    if slot == "B", !self.compareAppABundleID.isEmpty {
+                        let intA = self.compareDateIntervalA
+                        if let secA = await self.worker.fetchActiveExperimentDuration(
+                            bundleID: self.compareAppABundleID,
+                            from: intA.start,
+                            to: intA.end,
+                            defaultInterval: defInt
+                        ), secA > 0 {
+                            self.activeExperimentTargetSeconds = secA
+                        }
+                    } else {
+                        self.activeExperimentTargetSeconds = nil
+                    }
+                } else {
+                    self.activeExperimentDurationSeconds = nil
+                    self.activeExperimentTargetSeconds = nil
+                }
                 let prevNotice = self.showHighBrightnessNotice
                 let b = await self.worker.readDisplayBrightness()
                 if b != self.displayBrightness {
@@ -1605,6 +1688,15 @@ public final class MonitorViewModel {
 
         comparisonMetricsA = compareAppABundleID.isEmpty ? nil : res.metricsA
         comparisonMetricsB = compareAppBBundleID.isEmpty ? nil : res.metricsB
+        if activeExperimentSlot == "A" {
+            activeExperimentDurationSeconds = comparisonMetricsA?.activeDurationSeconds
+            activeExperimentTargetSeconds = nil
+        } else if activeExperimentSlot == "B" {
+            activeExperimentDurationSeconds = comparisonMetricsB?.activeDurationSeconds
+            if let secA = comparisonMetricsA?.activeDurationSeconds, secA > 0 {
+                activeExperimentTargetSeconds = secA
+            }
+        }
         comparisonOverlayPoints = res.overlayPoints
         databaseSizeText = res.dbSize
     }
@@ -1635,8 +1727,104 @@ public final class MonitorViewModel {
             compareEndB = now.addingTimeInterval(60)
             comparePresetB = .custom
             activeExperimentSlot = "B"
+            activeExperimentDurationSeconds = 0
+            if let secA = comparisonMetricsA?.activeDurationSeconds, secA > 0 {
+                activeExperimentTargetSeconds = secA
+            } else {
+                activeExperimentTargetSeconds = nil
+            }
+            didNotifyB5MinLeft = false
+            didNotifyBComplete = false
+            if !isDemoMode {
+                UserDefaults.standard.set(false, forKey: "IBatYou.didNotifyB5MinLeft")
+                UserDefaults.standard.set(false, forKey: "IBatYou.didNotifyBComplete")
+            }
+            requestExperimentNotificationPermission()
         }
         refreshComparisonAnalytics()
+    }
+
+    private var canUseUserNotifications: Bool {
+        !isDemoMode && Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    private func requestExperimentNotificationPermission() {
+        guard canUseUserNotifications else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    private func sendExperimentNotification(id: String, title: String, body: String) {
+        guard canUseUserNotifications else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
+    private func checkActiveBProgressAndNotify() async {
+        guard !isDemoMode, activeExperimentSlot == "B", !compareAppBBundleID.isEmpty, !compareAppABundleID.isEmpty else { return }
+        let defInt = max(4.0, samplingIntervalSeconds * 2.0)
+
+        let targetA: Double
+        if let cachedA = activeExperimentTargetSeconds, cachedA > 0 {
+            targetA = cachedA
+        } else {
+            let intA = compareDateIntervalA
+            guard let fetchedA = await worker.fetchActiveExperimentDuration(
+                bundleID: compareAppABundleID,
+                from: intA.start,
+                to: intA.end,
+                defaultInterval: defInt
+            ), fetchedA > 0 else { return }
+            activeExperimentTargetSeconds = fetchedA
+            targetA = fetchedA
+        }
+
+        let intB = compareDateIntervalB
+        guard let activeB = await worker.fetchActiveExperimentDuration(
+            bundleID: compareAppBBundleID,
+            from: intB.start,
+            to: intB.end,
+            defaultInterval: defInt
+        ) else { return }
+
+        if isAnyUIVisible {
+            activeExperimentDurationSeconds = activeB
+        }
+
+        let remaining = max(0, targetA - activeB)
+        let appName = comparisonAppInfo(for: compareAppBBundleID)?.displayName
+            ?? trackedApps.first(where: { $0.bundleID == compareAppBBundleID })?.displayName
+            ?? compareAppBBundleID
+        let targetText = MetricFormatter.formatDuration(seconds: targetA, language: language)
+
+        if targetA > 360, remaining > 0, remaining <= 300, !didNotifyB5MinLeft {
+            didNotifyB5MinLeft = true
+            UserDefaults.standard.set(true, forKey: "IBatYou.didNotifyB5MinLeft")
+            sendExperimentNotification(
+                id: "IBatYou.B.5min",
+                title: tr("I bat you · B 측정 완료 5분 전", "I bat you · 5 min left for B"),
+                body: tr(
+                    "\(appName) 측정이 약 5분 뒤 A와 같은 시간(\(targetText))에 도달합니다.",
+                    "\(appName) will match A's active time (\(targetText)) in about 5 minutes."
+                )
+            )
+        }
+
+        if remaining <= 0, !didNotifyBComplete {
+            didNotifyBComplete = true
+            UserDefaults.standard.set(true, forKey: "IBatYou.didNotifyBComplete")
+            sendExperimentNotification(
+                id: "IBatYou.B.complete",
+                title: tr("I bat you · B 측정 완료!", "I bat you · B measurement complete!"),
+                body: tr(
+                    "\(appName) 측정이 A와 동일한 시간(\(targetText))에 도달했습니다. 대시보드에서 A/B 결과를 비교해 보세요.",
+                    "\(appName) reached A's active time (\(targetText)). Open Dashboard to compare A vs B."
+                )
+            )
+        }
     }
 
     public func stopExperimentSession(slot: String) {

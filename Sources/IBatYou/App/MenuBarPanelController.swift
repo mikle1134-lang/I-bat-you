@@ -210,7 +210,7 @@ final class MenuBarPanelController: NSObject {
     private var lastMascotCharging: Bool = false
     private var lastMeasuredTotalSize: NSSize = .zero
     private var lastVisibleTopAppCount: Int = -1
-    private var lastPopoverShowedBatteryCard: Bool = false
+    private var lastPopoverActiveSlot: String? = nil
     private var lastPopoverShowedBrightnessNotice: Bool = false
     private let statusFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize - 1, weight: .medium)
     private var statusSymbolCache: [String: NSImage] = [:]
@@ -300,9 +300,10 @@ final class MenuBarPanelController: NSObject {
     }
 
     /// Re-measures the SwiftUI content and resizes/repositions the open panel when its natural height
-    /// changed (data arriving after open). Prevents the top/bottom of the card from being clipped.
+    /// changed (data arriving after open). Only runs once the open animation has settled (`state == .open`)
+    /// so `animView.frame` and `anchorInLayer` are never mutated mid-scale-animation.
     private func refitPanelIfNeeded() {
-        guard state == .open || state == .opening, let host = glassHost else { return }
+        guard state == .open, let host = glassHost else { return }
         let newSize = host.updateLayoutForFittingSize()
         if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
             lastMeasuredTotalSize = newSize
@@ -312,15 +313,15 @@ final class MenuBarPanelController: NSObject {
 
     private func handleTelemetryTick() {
         updateStatusItemAppearance(force: false)
-        let currentTopCount = min(4, viewModel.liveTopApps.count)
-        let showsBatteryCard = !viewModel.menuBarStyle.showsBatteryPercentInMenuBar
+        let currentTopCount = min(3, viewModel.liveTopApps.count)
+        let activeSlot = viewModel.activeExperimentSlot
         let showsBrightnessNotice = viewModel.showHighBrightnessNotice
         if state == .open, let host = glassHost,
            (currentTopCount != lastVisibleTopAppCount
-                || showsBatteryCard != lastPopoverShowedBatteryCard
+                || activeSlot != lastPopoverActiveSlot
                 || showsBrightnessNotice != lastPopoverShowedBrightnessNotice) {
             lastVisibleTopAppCount = currentTopCount
-            lastPopoverShowedBatteryCard = showsBatteryCard
+            lastPopoverActiveSlot = activeSlot
             lastPopoverShowedBrightnessNotice = showsBrightnessNotice
             let newSize = host.updateLayoutForFittingSize()
             if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
@@ -424,8 +425,8 @@ final class MenuBarPanelController: NSObject {
         viewModel.isPopoverVisible = true
         host.visualEffectView.state = .active
         if state == .closed {
-            lastVisibleTopAppCount = min(4, viewModel.liveTopApps.count)
-            lastPopoverShowedBatteryCard = !viewModel.menuBarStyle.showsBatteryPercentInMenuBar
+            lastVisibleTopAppCount = min(3, viewModel.liveTopApps.count)
+            lastPopoverActiveSlot = viewModel.activeExperimentSlot
             lastPopoverShowedBrightnessNotice = viewModel.showHighBrightnessNotice
             let measuredSize = host.updateLayoutForFittingSize()
             lastMeasuredTotalSize = measuredSize
@@ -443,13 +444,12 @@ final class MenuBarPanelController: NSObject {
         animate(layer: layer, expand: true) { [weak self] in
             guard let self, self.state == .opening else { return }
             self.state = .open
+            self.refitPanelIfNeeded()
         }
 
-        // Safety net: data (sparkline, top apps, brightness) lands shortly after open. Re-fit once or twice.
-        for delay in [0.25, 0.9] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                self?.refitPanelIfNeeded()
-            }
+        // Single post-open safety net in case async data (sparkline / brightness) arrives right after animation ends.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) { [weak self] in
+            self?.refitPanelIfNeeded()
         }
     }
 
@@ -577,7 +577,7 @@ final class MenuBarPanelController: NSObject {
 
         // Sit right underneath the menu bar with full bottom shadow room included
         let originY = buttonScreenRect.minY - totalHeight + 4
-        panel.setFrame(NSRect(x: originX, y: originY, width: totalWidth, height: totalHeight), display: false)
+        panel.setFrame(NSRect(x: originX, y: originY, width: totalWidth, height: totalHeight), display: true)
 
         let cardLeft = originX + host.sideMargin
         let localX = max(host.cardWidth * 0.12, min(host.cardWidth * 0.88, iconCenterX - cardLeft))

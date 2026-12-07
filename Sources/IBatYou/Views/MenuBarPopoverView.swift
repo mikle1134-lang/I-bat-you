@@ -50,13 +50,13 @@ struct MenuBarPopoverView: View {
                     BrightnessEnergyNotice(brightness: brightness, language: vm.language)
                 }
 
-                if !vm.menuBarStyle.showsBatteryPercentInMenuBar {
-                    batterySummaryCard
-                }
-
                 metricsRow
 
                 powerSparklineCard
+
+                if let exp = vm.activeExperimentSummary {
+                    activeExperimentBanner(exp)
+                }
 
                 topAppsSection
 
@@ -90,79 +90,12 @@ struct MenuBarPopoverView: View {
         colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.06)
     }
 
-    // MARK: - 0. Battery Percentage Card (shown when menu bar hides %)
-
-    private var batterySummaryCard: some View {
-        let bat = vm.currentBattery
-        let percent = bat?.chargePercent ?? 0
-        let isCharging = bat?.isCharging == true
-        let isPluggedIn = bat?.isPluggedIn == true
-        let tint: Color = isCharging
-            ? AppTheme.green
-            : (percent <= 20 ? Color(red: 0.90, green: 0.22, blue: 0.18) : AppTheme.green)
-        let statusText: String = {
-            if isCharging {
-                return vm.tr("충전 중", "Charging")
-            } else if isPluggedIn {
-                return percent >= 99 ? vm.tr("완충됨", "Fully Charged") : vm.tr("전원 연결됨", "On Power")
-            } else {
-                return vm.tr("배터리 사용 중", "On Battery")
-            }
-        }()
-
-        return HStack(spacing: 10) {
-            Image(systemName: vm.menuBarIconName)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(tint)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(vm.tr("배터리", "Battery"))
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                Text(statusText)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
-            Text(bat.map { "\($0.chargePercent)%" } ?? "--")
-                .font(.system(size: 20, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(tint)
-                .contentTransition(.numericText())
-                .animation(.snappy(duration: 0.24), value: percent)
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .background(glassFillColor, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
-                .strokeBorder(glassBorderColor, lineWidth: 0.8)
-        )
-    }
-
-    // MARK: - 1. Dynamic Discharging (2 Tiles) <-> Charging (3 Tiles) with Smooth Spring Transition
+    // MARK: - 1. Fixed 3-Tile Header (Power · Battery Temp · Battery % / Charging W)
 
     private var metricsRow: some View {
         let bat = vm.currentBattery
-        let showCharging = (bat?.isCharging == true) || ((bat?.adapterPowerW ?? 0) > 0.5)
 
         return HStack(spacing: 8) {
-            if showCharging {
-                metricTile(
-                    title: vm.tr("충전 전력", "Charging"),
-                    value: bat.map { String(format: "%.1f W", $0.adapterPowerW) } ?? "--",
-                    tint: AppTheme.green
-                )
-                .transition(
-                    .asymmetric(
-                        insertion: .scale(scale: 0.86, anchor: .leading).combined(with: .opacity),
-                        removal: .scale(scale: 0.86, anchor: .leading).combined(with: .opacity)
-                    )
-                )
-            }
-
             metricTile(
                 title: vm.tr("소비 전력", "Power"),
                 value: bat.map { String(format: "%.1f W", $0.systemPowerW) } ?? "--",
@@ -170,12 +103,81 @@ struct MenuBarPopoverView: View {
             )
 
             metricTile(
-                title: vm.tr("온도", "Temp"),
+                title: vm.tr("배터리 온도", "Battery Temp"),
                 value: bat.map { String(format: "%.1f °C", $0.temperatureC) } ?? "--",
                 tint: AppTheme.thermalColor(bat?.temperatureC ?? 30)
             )
+
+            batteryMetricTile(bat: bat)
         }
-        .animation(.spring(response: 0.38, dampingFraction: 0.84), value: showCharging)
+    }
+
+    private func batteryMetricTile(bat: BatterySnapshot?) -> some View {
+        let percent = bat?.chargePercent ?? 0
+        let isCharging = (bat?.isCharging == true) || (bat?.isPluggedIn == true) || ((bat?.adapterPowerW ?? 0) > 0.5)
+        let adapterW = bat?.adapterPowerW ?? 0
+        let tint: Color = {
+            if isCharging || percent >= 50 { return AppTheme.green }
+            if percent > 20 { return AppTheme.accent }
+            return Color(red: 0.90, green: 0.22, blue: 0.18)
+        }()
+
+        return VStack(alignment: .leading, spacing: 5) {
+            if isCharging {
+                HStack(spacing: 3) {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(vm.tr("충전 중", "Charging"))
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(AppTheme.green)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            } else {
+                Text(vm.tr("배터리", "Battery"))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+
+            HStack(alignment: .center, spacing: 5) {
+                Text(bat.map { "\($0.chargePercent)%" } ?? "--")
+                    .font(.system(size: 19, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .contentTransition(.numericText())
+                    .animation(.snappy(duration: 0.24), value: percent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+
+                if isCharging && adapterW > 0.5 {
+                    Text(String(format: "+%.0fW", adapterW))
+                        .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(AppTheme.green)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(
+                            AppTheme.green.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                            in: Capsule()
+                        )
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(glassFillColor, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                .strokeBorder(
+                    isCharging ? AppTheme.green.opacity(colorScheme == .dark ? 0.35 : 0.28) : glassBorderColor,
+                    lineWidth: 0.8
+                )
+        )
     }
 
     private func metricTile(title: String, value: String, tint: Color) -> some View {
@@ -195,7 +197,7 @@ struct MenuBarPopoverView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 11)
         .padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(glassFillColor, in: RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
@@ -205,26 +207,66 @@ struct MenuBarPopoverView: View {
         )
     }
 
-    // MARK: - 2. Single Clean Power Sparkline (15m)
+    // MARK: - 2. Single Clean Power Sparkline (15m, bucket-averaged for visual clarity)
+
+    private struct SparklinePoint: Identifiable {
+        let id: Int
+        let timestamp: Date
+        let watts: Double
+    }
+
+    /// Groups raw samples into fixed 30-second clock-aligned buckets so past points never wiggle
+    /// when new 2s samples arrive, keeping the 15-minute sparkline calm and readable.
+    private func smoothedSparklinePoints(from samples: [BatterySnapshot], bucketSeconds: Double = 30.0) -> [SparklinePoint] {
+        guard samples.count >= 2 else { return [] }
+        var buckets: [(key: Int, sumW: Double, count: Int, lastDate: Date)] = []
+        buckets.reserveCapacity(32)
+        for s in samples {
+            let key = Int(floor(s.timestamp.timeIntervalSince1970 / bucketSeconds))
+            if let lastIdx = buckets.indices.last, buckets[lastIdx].key == key {
+                buckets[lastIdx].sumW += s.systemPowerW
+                buckets[lastIdx].count += 1
+                buckets[lastIdx].lastDate = s.timestamp
+            } else {
+                buckets.append((key: key, sumW: s.systemPowerW, count: 1, lastDate: s.timestamp))
+            }
+        }
+        return buckets.map { b in
+            SparklinePoint(
+                id: b.key,
+                timestamp: Date(timeIntervalSince1970: Double(b.key) * bucketSeconds + bucketSeconds * 0.5),
+                watts: b.sumW / Double(b.count)
+            )
+        }
+    }
 
     private var powerSparklineCard: some View {
-        let samples = vm.recentBatterySamples
+        let points = smoothedSparklinePoints(from: vm.recentBatterySamples)
+        let peakW = points.map(\.watts).max() ?? 0
+        // Stable stepped Y-axis ceiling: stays locked at 0...30W for normal use (never jumps 20W <-> 40W).
+        let yMax: Double = peakW <= 28 ? 30 : (peakW <= 56 ? 60 : ceil(peakW / 20.0) * 20.0)
 
         return VStack(alignment: .leading, spacing: 8) {
-            Text(vm.tr("최근 전력 추이", "Recent Power"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text(vm.tr("최근 전력 추이", "Recent Power"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(vm.tr("최근 15분", "15m"))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+            }
 
-            if samples.count >= 2 {
+            if points.count >= 2 {
                 Chart {
-                    ForEach(samples) { item in
+                    ForEach(points) { item in
                         AreaMark(
                             x: .value("시간", item.timestamp),
-                            y: .value("W", item.systemPowerW)
+                            y: .value("W", item.watts)
                         )
                         .foregroundStyle(
                             LinearGradient(
-                                colors: [AppTheme.accent.opacity(0.26), AppTheme.accent.opacity(0.02)],
+                                colors: [AppTheme.accent.opacity(0.22), AppTheme.accent.opacity(0.01)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -233,17 +275,18 @@ struct MenuBarPopoverView: View {
 
                         LineMark(
                             x: .value("시간", item.timestamp),
-                            y: .value("W", item.systemPowerW)
+                            y: .value("W", item.watts)
                         )
                         .foregroundStyle(AppTheme.accent)
-                        .lineStyle(StrokeStyle(lineWidth: 2.0))
+                        .lineStyle(StrokeStyle(lineWidth: 2.0, lineCap: .butt, lineJoin: .miter))
                         .interpolationMethod(.linear)
                     }
                 }
+                .chartYScale(domain: 0...yMax)
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 3)) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                            .foregroundStyle(.secondary.opacity(0.20))
+                            .foregroundStyle(.secondary.opacity(0.18))
                         AxisValueLabel {
                             if let d = value.as(Date.self) {
                                 Text(d.formatted(Date.FormatStyle(locale: vm.language.locale).hour().minute()))
@@ -255,9 +298,9 @@ struct MenuBarPopoverView: View {
                     }
                 }
                 .chartYAxis {
-                    AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                    AxisMarks(position: .leading, values: [0, yMax / 2, yMax]) { value in
                         AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
-                            .foregroundStyle(.secondary.opacity(0.25))
+                            .foregroundStyle(.secondary.opacity(0.20))
                         AxisValueLabel {
                             if let v = value.as(Double.self) {
                                 Text(String(format: "%.0fW", v))
@@ -273,7 +316,7 @@ struct MenuBarPopoverView: View {
                 Text(vm.tr("데이터 수집 중...", "Collecting data..."))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 68)
+                    .frame(maxWidth: .infinity, minHeight: 102, maxHeight: 102)
             }
         }
         .padding(12)
@@ -284,7 +327,85 @@ struct MenuBarPopoverView: View {
         )
     }
 
-    // MARK: - 3. Single-Line Top Energy Apps
+    // MARK: - 2.5 Active A/B Measurement Banner
+
+    private func activeExperimentBanner(
+        _ exp: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?)
+    ) -> some View {
+        let activeSec = exp.activeDurationSeconds ?? 0
+        let activeText = activeSec > 0
+            ? MetricFormatter.formatDuration(seconds: activeSec, language: vm.language)
+            : nil
+
+        let statusLine: String = {
+            if exp.slot == "B", let target = exp.targetDurationSeconds, target > 0 {
+                let remaining = max(0, target - activeSec)
+                if remaining <= 0 {
+                    let doneDur = activeText ?? MetricFormatter.formatDuration(seconds: target, language: vm.language)
+                    return vm.tr("B 측정 완료 · \(doneDur)", "B Complete · \(doneDur)")
+                }
+                let remText = MetricFormatter.formatDuration(seconds: remaining, language: vm.language)
+                if let activeText {
+                    return vm.tr("B 측정 중 · \(activeText) (남은 \(remText))", "B · \(activeText) (\(remText) left)")
+                }
+                return vm.tr("B 측정 중 · 남은 \(remText)", "Recording B · \(remText) left")
+            }
+            if let activeText {
+                return vm.tr("\(exp.slot) 측정 중 · \(activeText)", "Recording \(exp.slot) · \(activeText)")
+            }
+            return vm.tr("\(exp.slot) 측정 중", "Recording \(exp.slot)")
+        }()
+
+        let isBComplete = (exp.slot == "B")
+            && (exp.targetDurationSeconds ?? 0) > 0
+            && (exp.targetDurationSeconds ?? 0) <= activeSec
+        let slotColor: Color = isBComplete ? AppTheme.green : ((exp.slot == "A") ? AppTheme.accent : Color.teal)
+
+        return HStack(spacing: 9) {
+            Image(nsImage: vm.appIcon(bundleID: exp.bundleID, bundlePath: exp.bundlePath))
+                .resizable()
+                .frame(width: 22, height: 22)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(slotColor)
+                        .frame(width: 6, height: 6)
+                    Text(statusLine)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(slotColor)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+
+                Text(exp.appName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 6)
+
+            if let w = exp.livePowerW {
+                Text(String(format: "%.1f W", w))
+                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(slotColor)
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .background(
+            slotColor.opacity(colorScheme == .dark ? 0.14 : 0.09),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(slotColor.opacity(colorScheme == .dark ? 0.34 : 0.26), lineWidth: 0.8)
+        )
+    }
+
+    // MARK: - 3. Single-Line Top Energy Apps (Top 3)
 
     private var topAppsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -300,7 +421,7 @@ struct MenuBarPopoverView: View {
                     .padding(.vertical, 8)
             } else {
                 VStack(spacing: 6) {
-                    ForEach(vm.liveTopApps.prefix(4)) { app in
+                    ForEach(vm.liveTopApps.prefix(3)) { app in
                         HStack(spacing: 10) {
                             Image(nsImage: vm.appIcon(bundleID: app.bundleID, bundlePath: app.bundlePath))
                                 .resizable()

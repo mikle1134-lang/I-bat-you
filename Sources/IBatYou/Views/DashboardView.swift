@@ -693,11 +693,15 @@ struct DashboardView: View {
         eggTapCount = 0
         let message: String
         if vm.easterEggUnlocked {
+            if !vm.menuBarMascotEnabled {
+                vm.menuBarMascotEnabled = true
+            }
             message = vm.tr("🎀 마스코트는 이미 깨어 있어요!", "🎀 The mascot is already awake!")
         } else {
             message = vm.tr("🎀 앗, 들켰다! 이제 메뉴바에 나를 데려갈 수 있어요", "🎀 You found me! I can ride in your menu bar now")
             withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
                 vm.easterEggUnlocked = true
+                vm.menuBarMascotEnabled = true
             }
         }
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
