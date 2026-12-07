@@ -117,9 +117,8 @@ struct MenuBarPopoverView: View {
         let isCharging = (bat?.isCharging == true) || (bat?.isPluggedIn == true) || ((bat?.adapterPowerW ?? 0) > 0.5)
         let adapterW = bat?.adapterPowerW ?? 0
         let tint: Color = {
-            if isCharging || percent >= 50 { return AppTheme.green }
-            if percent > 20 { return AppTheme.accent }
-            return Color(red: 0.90, green: 0.22, blue: 0.18)
+            if isCharging { return AppTheme.green }
+            return (percent <= 20) ? Color(red: 0.90, green: 0.22, blue: 0.18) : AppTheme.green
         }()
 
         return VStack(alignment: .leading, spacing: 5) {
