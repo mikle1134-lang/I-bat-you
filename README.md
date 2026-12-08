@@ -115,7 +115,7 @@ A toast says “🎀 You found me! I can ride in your menu bar now”, and the m
 Once it is unlocked, a **Mascot** row appears in Health & Prefs with a **Show in menu bar instead of battery** switch, so you can turn the mascot off and on. The unlock is saved, so it stays after you quit and reopen the app.
 
 <p align="center">
-  <img src="docs/easter-egg-menubar.png" width="604" alt="Easter-egg mascot menu bar icon on light and dark menu bars, at @2x and 1x" />
+  <img src="docs/easter-egg-menubar.png" width="666" alt="Easter-egg mascot in a light menu bar at four battery states: 85% (green), 35% (orange), 15% (red), and charging (green with a lightning bolt)" />
 </p>
 
 ---
@@ -201,7 +201,7 @@ I bat you에는 v1.1.0부터 숨겨진 이스터에그가 있습니다. 메뉴�
 한 번 열리면 배터리 상세 & 설정에 **마스코트** 항목과 **배터리 대신 메뉴바에 표시** 스위치가 생겨서 마스코트를 끄고 켤 수 있습니다. 열린 상태는 저장되므로 앱을 종료했다가 다시 켜도 유지됩니다.
 
 <p align="center">
-  <img src="docs/easter-egg-menubar.png" width="604" alt="라이트·다크 메뉴바의 이스터에그 마스코트 아이콘 (@2x, 1x)" />
+  <img src="docs/easter-egg-menubar.png" width="666" alt="라이트 메뉴바의 이스터에그 마스코트, 배터리 상태 4가지: 85%(초록), 35%(주황), 15%(빨강), 충전 중(번개 표시가 있는 초록)" />
 </p>
 
 ---
