@@ -103,6 +103,21 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
     xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
     ```
 
+### Easter egg 🥚
+
+I bat you has had a hidden easter egg since v1.1.0: a colorful mascot that takes the place of the battery symbol in the menu bar.
+
+1. Open the dashboard and go to the **Health & Prefs** tab.
+2. At the bottom of the page, tap the app icon next to “I bat you  v…” 5 times. Each tap must come within 2 seconds of the previous one.
+
+A toast says “🎀 You found me! I can ride in your menu bar now”, and the mascot appears in the menu bar. The battery it holds fills up to your current charge level. The fill is green at 50% or above or while charging (with a lightning bolt), orange from 21% to 49%, and red at 20% or below. If the menu bar is set to show text such as watts or %, that text stays next to the mascot.
+
+Once it is unlocked, a **Mascot** row appears in Health & Prefs with a **Show in menu bar instead of battery** switch, so you can turn the mascot off and on. The unlock is saved, so it stays after you quit and reopen the app.
+
+<p align="center">
+  <img src="docs/easter-egg-menubar.png" width="604" alt="Easter-egg mascot menu bar icon on light and dark menu bars, at @2x and 1x" />
+</p>
+
 ---
 
 <a id="한국어"></a>
@@ -173,6 +188,21 @@ Apple Silicon, v1.3.6, 배터리 사용, 메뉴바만 켜 둔 상태(팝오버·
     ```bash
     xattr -cr "/Applications/I bat you.app" && open "/Applications/I bat you.app"
     ```
+
+### 이스터에그 🥚
+
+I bat you에는 v1.1.0부터 숨겨진 이스터에그가 있습니다. 메뉴바의 배터리 심볼 자리에 컬러 마스코트가 나타납니다.
+
+1. 대시보드를 열고 **배터리 상세 & 설정** 탭으로 갑니다.
+2. 페이지 맨 아래 “I bat you  v…” 옆의 앱 아이콘을 5번 누릅니다. 누를 때마다 바로 전 탭에서 2초 안에 눌러야 합니다.
+
+“🎀 앗, 들켰다! 이제 메뉴바에 나를 데려갈 수 있어요”라는 안내가 잠깐 뜨고, 메뉴바에 마스코트가 나타납니다. 마스코트가 든 배터리는 현재 잔량만큼 차오릅니다. 50% 이상이거나 충전 중이면 초록색(충전 중에는 번개 표시), 21~49%는 주황색, 20% 이하는 빨간색입니다. 메뉴바 표시를 전력이나 % 같은 텍스트로 두었다면, 그 텍스트는 마스코트 옆에 그대로 나옵니다.
+
+한 번 열리면 배터리 상세 & 설정에 **마스코트** 항목과 **배터리 대신 메뉴바에 표시** 스위치가 생겨서 마스코트를 끄고 켤 수 있습니다. 열린 상태는 저장되므로 앱을 종료했다가 다시 켜도 유지됩니다.
+
+<p align="center">
+  <img src="docs/easter-egg-menubar.png" width="604" alt="라이트·다크 메뉴바의 이스터에그 마스코트 아이콘 (@2x, 1x)" />
+</p>
 
 ---
 
