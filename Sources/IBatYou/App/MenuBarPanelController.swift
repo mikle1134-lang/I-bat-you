@@ -113,17 +113,11 @@ final class GlassPopoverHostView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    /// Computes exact natural height of the SwiftUI content and updates all subview frames
-    /// and the rounded shadow path so the bottom is never clipped.
+    /// Updates all subview frames and the rounded shadow path to an exact SwiftUI-measured card height,
+    /// avoiding `NSHostingView.fittingSize` returning stale/undersized heights during live state changes.
     @discardableResult
-    func updateLayoutForFittingSize() -> NSSize {
-        isMeasuring = true
-        defer { isMeasuring = false }
-        hostingView.invalidateIntrinsicContentSize()
-        hostingView.layoutSubtreeIfNeeded()
-
-        let fitting = hostingView.fittingSize
-        let cardHeight = ceil(max(360, fitting.height))
+    func applyCardHeight(_ rawHeight: CGFloat) -> NSSize {
+        let cardHeight = ceil(max(360, rawHeight))
         let totalWidth = cardWidth + (sideMargin * 2)
         let totalHeight = cardHeight + topMargin + bottomMargin
 
@@ -145,6 +139,17 @@ final class GlassPopoverHostView: NSView {
         )
 
         return totalRect.size
+    }
+
+    /// Computes initial natural height of the SwiftUI content and updates all subview frames
+    /// and the rounded shadow path so the bottom is never clipped.
+    @discardableResult
+    func updateLayoutForFittingSize() -> NSSize {
+        isMeasuring = true
+        defer { isMeasuring = false }
+        hostingView.invalidateIntrinsicContentSize()
+        hostingView.layoutSubtreeIfNeeded()
+        return applyCardHeight(hostingView.fittingSize.height)
     }
 
     /// Template mask image (`isTemplate = true` — alpha channel masks WindowServer backdrop blur).
@@ -209,6 +214,7 @@ final class MenuBarPanelController: NSObject {
     private var lastMascotPercent: Int = -1
     private var lastMascotCharging: Bool = false
     private var lastMeasuredTotalSize: NSSize = .zero
+    private var lastSwiftUICardHeight: CGFloat = 0
     private var lastVisibleTopAppCount: Int = -1
     private var lastPopoverActiveSlot: String? = nil
     private var lastPopoverShowedBrightnessNotice: Bool = false
@@ -257,6 +263,9 @@ final class MenuBarPanelController: NSObject {
             onOpenDashboard: { [weak self] in
                 self?.closePanel()
                 self?.onOpenDashboard()
+            },
+            onMeasuredHeight: { [weak self] height in
+                self?.handleMeasuredSwiftUIHeight(height)
             }
         )
         let host = GlassPopoverHostView(rootView: popoverView, blendingMode: .behindWindow)
@@ -299,13 +308,28 @@ final class MenuBarPanelController: NSObject {
         self.glassHost = host
     }
 
+    /// Called directly by SwiftUI's `GeometryReader` whenever `activePopoverContent`'s true height
+    /// changes (e.g., plugging/unplugging charger hiding/showing the brightness notice).
+    private func handleMeasuredSwiftUIHeight(_ cardHeight: CGFloat) {
+        guard cardHeight > 100 else { return }
+        lastSwiftUICardHeight = cardHeight
+        guard state == .open, let host = glassHost else { return }
+        let newSize = host.applyCardHeight(cardHeight)
+        if abs(newSize.height - lastMeasuredTotalSize.height) > 0.5 {
+            lastMeasuredTotalSize = newSize
+            positionPanelUnderStatusItem(totalSize: newSize)
+        }
+    }
+
     /// Re-measures the SwiftUI content and resizes/repositions the open panel when its natural height
     /// changed (data arriving after open). Only runs once the open animation has settled (`state == .open`)
     /// so `animView.frame` and `anchorInLayer` are never mutated mid-scale-animation.
     private func refitPanelIfNeeded() {
         guard state == .open, let host = glassHost else { return }
-        let newSize = host.updateLayoutForFittingSize()
-        if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
+        let newSize = lastSwiftUICardHeight > 100
+            ? host.applyCardHeight(lastSwiftUICardHeight)
+            : host.updateLayoutForFittingSize()
+        if abs(newSize.height - lastMeasuredTotalSize.height) > 0.5 {
             lastMeasuredTotalSize = newSize
             positionPanelUnderStatusItem(totalSize: newSize)
         }
@@ -316,18 +340,14 @@ final class MenuBarPanelController: NSObject {
         let currentTopCount = min(3, viewModel.liveTopApps.count)
         let activeSlot = viewModel.activeExperimentSlot
         let showsBrightnessNotice = viewModel.showHighBrightnessNotice
-        if state == .open, let host = glassHost,
+        if state == .open,
            (currentTopCount != lastVisibleTopAppCount
                 || activeSlot != lastPopoverActiveSlot
                 || showsBrightnessNotice != lastPopoverShowedBrightnessNotice) {
             lastVisibleTopAppCount = currentTopCount
             lastPopoverActiveSlot = activeSlot
             lastPopoverShowedBrightnessNotice = showsBrightnessNotice
-            let newSize = host.updateLayoutForFittingSize()
-            if abs(newSize.height - lastMeasuredTotalSize.height) > 1 {
-                lastMeasuredTotalSize = newSize
-                positionPanelUnderStatusItem(totalSize: newSize)
-            }
+            refitPanelIfNeeded()
         }
     }
 
@@ -481,6 +501,7 @@ final class MenuBarPanelController: NSObject {
         animView = nil
         glassHost = nil
         lastMeasuredTotalSize = .zero
+        lastSwiftUICardHeight = 0
         lastVisibleTopAppCount = -1
         MemoryTrim.scheduleAfterUIClose()
     }

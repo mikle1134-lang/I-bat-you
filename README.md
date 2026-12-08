@@ -5,8 +5,8 @@
 <h1 align="center">I bat you</h1>
 
 <p align="center">
-  <b>An ultra-lightweight macOS battery and power monitor that shows which apps drain your battery — about 0.04% CPU when only the menu bar is open.</b><br/>
-  <b>어떤 앱이 맥북 배터리를 쓰는지 알려 주는 초경량 전력 모니터. 메뉴바만 켜 둔 대기 상태에서 CPU 약 0.04%.</b>
+  <b>An ultra-lightweight macOS battery and power monitor that shows which apps drain your battery — about 0.03% CPU when only the menu bar is open.</b><br/>
+  <b>어떤 앱이 맥북 배터리를 쓰는지 알려 주는 초경량 전력 모니터. 메뉴바만 켜 둔 대기 상태에서 CPU 약 0.03%.</b>
 </p>
 
 <p align="center">
@@ -42,7 +42,7 @@
 
 ### Features
 
-- **Live menu bar popover** — A fixed three-card header always shows system power (W), battery temperature (°C), and battery percentage. The percentage is green normally and while charging, and turns red only at 20% or below while discharging. While charging, the top of the right card shows the charging power more clearly (for example, `⚡ +56W` in English and `⚡ 충전 +56W` in Korean), with the remaining percentage below. Below that, a 15-minute power graph uses 30-second averages and a fixed Y axis (`0W · 15W · 30W`, or `60W` when power is above 28W), followed by the top 3 energy apps. Plug or unplug the charger and the charging state updates in a fraction of a second. The popover resizes as charts and lists load, so content is not clipped.
+- **Live menu bar popover** — A fixed three-card header always shows system power (W), battery temperature (°C), and battery percentage. The percentage is green normally and while charging, and turns red only at 20% or below while discharging. While charging, the top of the right card shows the charging power more clearly (for example, `⚡ +56W` in English and `⚡ 충전 +56W` in Korean), with the remaining percentage below. Below that, a 15-minute power graph uses 30-second averages and a fixed Y axis (`0W · 15W · 30W`, or `60W` when power is above 28W), followed by the top 3 energy apps. Plug or unplug the charger and the charging state updates in a fraction of a second. The popover resizes as charts and lists load, and when the charger is plugged in or unplugged while it is open, so the top and bottom are not clipped.
 - **Dashboard** — Power and temperature charts with ranges from 15 minutes to 7 days, or a custom range.
 - **App energy inspector** — Every app and system process gets its own row, with a plain-language English or Korean description (about 150 macOS processes). Newly installed apps are auto-categorized (Browser, Built-in apps, Chat, Developer tools, System, and others); right-click a row to change the category. Helper processes are grouped as “<App>'s helper process.” Battery drop is shown as a percentage-point change (`Battery Drain -1.4%p`), with a short explanation in the tooltip.
 - **High-brightness notice** — While on battery, a banner appears at the top of the App Energy tab and the menu bar popover when built-in screen brightness is 75% or higher. It is labeled `Brightness N% · High energy use` so it is not mistaken for battery percentage.
@@ -75,15 +75,15 @@
 
 ### Why it's light
 
-Measured on Apple Silicon with v1.3.4, menu bar only (popover and dashboard closed):
+Measured on Apple Silicon with v1.3.5, on AC power, menu bar only (popover and dashboard closed):
 
 | | |
 | --- | ---: |
-| Idle CPU | ~0.04% |
-| Memory (initial background) | ~12 MB |
+| Idle CPU | ~0.03% |
+| Memory (initial background) | ~18 MB |
 | Wakeups | ~0.5 / s |
 | Child processes | none |
-| Background benchmark | ~0.04% CPU |
+| Background benchmark | ~0.03% CPU |
 
 Background work uses `.background` QoS (Efficiency Cores on Apple Silicon). When the popover and dashboard are closed, those views are not kept in memory. Sampling slows when the display is off or Low Power Mode is on. Telemetry is flushed to a local SQLite database in batches.
 
@@ -113,7 +113,7 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 
 ### 주요 기능
 
-- **메뉴바 팝오버** — 상단을 소비 전력(`W`)·배터리 온도(`°C`)·배터리 잔량(%) 3칸 카드로 고정해서, 어떤 상태에서도 레이아웃이 흔들리지 않습니다. 잔량 색은 평소와 충전 중에는 초록색이고, 방전 중에 20% 이하일 때만 빨간색입니다. 충전 중에는 오른쪽 카드 상단에 `⚡ 충전 +56W`처럼 충전 전력을 더 크고 선명하게 보여 주고, 그 아래에 잔량(%)이 나옵니다. 그 아래 최근 15분 전력 그래프는 30초 평균과 고정 Y축(`0W · 15W · 30W`, 28W를 넘으면 `60W`)을 쓰고, 배터리를 많이 쓰는 앱은 상위 3개만 보여 줍니다. 충전기를 연결하거나 분리하면 충전 상태가 1초 안에 바뀝니다. 차트와 목록이 채워질 때 창 크기가 다시 맞춰져서 내용이 잘리지 않습니다.
+- **메뉴바 팝오버** — 상단을 소비 전력(`W`)·배터리 온도(`°C`)·배터리 잔량(%) 3칸 카드로 고정해서, 어떤 상태에서도 레이아웃이 흔들리지 않습니다. 잔량 색은 평소와 충전 중에는 초록색이고, 방전 중에 20% 이하일 때만 빨간색입니다. 충전 중에는 오른쪽 카드 상단에 `⚡ 충전 +56W`처럼 충전 전력을 더 크고 선명하게 보여 주고, 그 아래에 잔량(%)이 나옵니다. 그 아래 최근 15분 전력 그래프는 30초 평균과 고정 Y축(`0W · 15W · 30W`, 28W를 넘으면 `60W`)을 쓰고, 배터리를 많이 쓰는 앱은 상위 3개만 보여 줍니다. 충전기를 연결하거나 분리하면 충전 상태가 1초 안에 바뀝니다. 차트와 목록이 채워질 때, 그리고 팝오버를 열어 둔 상태에서 충전기를 연결하거나 분리할 때 창 크기가 다시 맞춰져서 위아래가 잘리지 않습니다.
 - **대시보드** — 15분부터 7일까지, 또는 직접 고른 구간의 전력·온도 차트.
 - **앱별 전력 분석** — 모든 앱과 시스템 프로세스가 각자 한 줄로 나오고, 쉬운 한국어/영어 설명(약 150개 macOS 프로세스)이 붙습니다. 새로 설치한 앱도 자동으로 분류되며(브라우저, 기본 앱, 채팅, 개발 도구, 시스템 등), 우클릭으로 카테고리를 바꿀 수 있습니다. 앱 보조 프로세스는 “<앱>의 보조 프로세스”로 묶입니다. 배터리 감소는 퍼센트포인트(`배터리 잔량 감소 -1.4%p`)로 표시되고, 툴팁에 짧은 설명이 있습니다.
 - **화면 밝기 알림** — 배터리 사용 중 내장 화면 밝기가 75% 이상이면 앱 에너지 탭과 메뉴바 팝오버 상단에 알림이 표시됩니다. 문구는 `화면 밝기 N% · 에너지 소모 높음`이라 배터리 잔량과 헷갈리지 않습니다.
@@ -146,15 +146,15 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 
 ### 왜 가벼운가
 
-Apple Silicon, v1.3.4, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
+Apple Silicon, v1.3.5, 전원 어댑터 연결 상태, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
 
 | | |
 | --- | ---: |
-| 대기 CPU | 약 0.04% |
-| 메모리 (초기 백그라운드) | 약 12 MB |
+| 대기 CPU | 약 0.03% |
+| 메모리 (초기 백그라운드) | 약 18 MB |
 | 웨이크업 | 초당 약 0.5회 |
 | 자식 프로세스 | 없음 |
-| 백그라운드 벤치마크 | CPU 약 0.04% |
+| 백그라운드 벤치마크 | CPU 약 0.03% |
 
 백그라운드 작업은 `.background` QoS(Apple Silicon에서는 효율 코어)로 돌아갑니다. 팝오버와 대시보드를 닫으면 해당 화면은 메모리에서 해제됩니다. 화면이 꺼지거나 저전력 모드일 때는 측정 주기가 느려집니다. 기록은 로컬 SQLite에 모아서 저장합니다.
 

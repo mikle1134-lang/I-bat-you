@@ -11,6 +11,7 @@ struct MenuBarPopoverView: View {
     @Bindable var vm: MonitorViewModel
     var isPreview: Bool = false
     var onOpenDashboard: (() -> Void)?
+    var onMeasuredHeight: ((CGFloat) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
 
     static let cardWidth: CGFloat = 356
@@ -67,6 +68,15 @@ struct MenuBarPopoverView: View {
         }
         .frame(width: Self.cardWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { onMeasuredHeight?(geo.size.height) }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        onMeasuredHeight?(newHeight)
+                    }
+            }
+        )
         .overlay(
             RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                 .strokeBorder(

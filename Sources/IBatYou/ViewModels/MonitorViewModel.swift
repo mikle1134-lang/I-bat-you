@@ -1406,6 +1406,9 @@ public final class MonitorViewModel {
                 || ((self.latestSilentBattery?.adapterPowerW ?? 0) > 0.5)
 
             self.latestSilentBattery = bat
+            if self.isAnyUIVisible {
+                self.currentBattery = bat
+            }
 
             let newOnPower = bat.isCharging || bat.isPluggedIn || bat.adapterPowerW > 0.5
             let mascotNeedsRedraw = self.usesMascotMenuBarIcon
@@ -1413,10 +1416,6 @@ public final class MonitorViewModel {
 
             if self.menuBarLabel != prevLabel || self.menuBarIconName != prevIcon || mascotNeedsRedraw {
                 self.onMenuBarUpdate?()
-            }
-
-            if self.isAnyUIVisible {
-                self.currentBattery = bat
             }
         }
     }
