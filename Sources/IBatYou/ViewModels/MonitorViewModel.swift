@@ -272,8 +272,14 @@ private actor TelemetryWorker {
     }
 
     /// Reads the exact active (running) duration for the active A/B experiment slot from SQLite,
-    /// matching the Dashboard's `AppComparisonView` duration 1:1 (excluding Mac sleep / closed time).
-    func fetchActiveExperimentDuration(bundleID: String, from start: Date, to end: Date, defaultInterval: Double) -> Double? {
+    /// matching the Dashboard's `AppComparisonView` duration 1:1 (excluding Mac sleep / closed / paused time).
+    func fetchActiveExperimentDuration(
+        bundleID: String,
+        from start: Date,
+        to end: Date,
+        defaultInterval: Double,
+        excludedIntervals: [(start: Double, end: Double)] = []
+    ) -> Double? {
         guard let database, !bundleID.isEmpty else { return nil }
         return (try? database.fetchAppComparisonMetrics(
             bundleID: bundleID,
@@ -281,7 +287,8 @@ private actor TelemetryWorker {
             fallbackPath: nil,
             from: start,
             to: end,
-            defaultIntervalSeconds: defaultInterval
+            defaultIntervalSeconds: defaultInterval,
+            excludedIntervals: excludedIntervals
         ))?.activeDurationSeconds
     }
 
@@ -429,8 +436,10 @@ private actor TelemetryWorker {
     func fetchComparisonData(
         appA: (bundleID: String, name: String, path: String?),
         intervalA: DateInterval,
+        excludedA: [(start: Double, end: Double)] = [],
         appB: (bundleID: String, name: String, path: String?),
         intervalB: DateInterval,
+        excludedB: [(start: Double, end: Double)] = [],
         defaultIntervalSeconds: Double
     ) -> (
         candidates: [RunningAppInfo],
@@ -499,7 +508,8 @@ private actor TelemetryWorker {
             fallbackPath: appA.path,
             from: intervalA.start,
             to: intervalA.end,
-            defaultIntervalSeconds: defaultIntervalSeconds
+            defaultIntervalSeconds: defaultIntervalSeconds,
+            excludedIntervals: excludedA
         )) ?? AppComparisonMetrics(
             bundleID: appA.bundleID, appName: appA.name, bundlePath: appA.path,
             periodStart: intervalA.start, periodEnd: intervalA.end,
@@ -515,7 +525,8 @@ private actor TelemetryWorker {
             fallbackPath: appB.path,
             from: intervalB.start,
             to: intervalB.end,
-            defaultIntervalSeconds: defaultIntervalSeconds
+            defaultIntervalSeconds: defaultIntervalSeconds,
+            excludedIntervals: excludedB
         )) ?? AppComparisonMetrics(
             bundleID: appB.bundleID, appName: appB.name, bundlePath: appB.path,
             periodStart: intervalB.start, periodEnd: intervalB.end,
@@ -529,14 +540,16 @@ private actor TelemetryWorker {
             bundleID: appA.bundleID,
             from: intervalA.start,
             to: intervalA.end,
-            maxPoints: 90
+            maxPoints: 90,
+            excludedIntervals: excludedA
         )) ?? [])
 
         let seriesB = appB.bundleID.isEmpty ? [] : ((try? database.fetchAppTimeSeries(
             bundleID: appB.bundleID,
             from: intervalB.start,
             to: intervalB.end,
-            maxPoints: 90
+            maxPoints: 90,
+            excludedIntervals: excludedB
         )) ?? [])
 
         let overlay = Self.buildNormalizedOverlay(seriesA: seriesA, seriesB: seriesB)
@@ -794,6 +807,34 @@ public final class MonitorViewModel {
         didSet {
             if !isDemoMode {
                 UserDefaults.standard.set(activeExperimentSlot, forKey: "IBatYou.activeExperimentSlot")
+            }
+        }
+    }
+    /// Non-nil when the active experiment slot is currently paused; persisted across app restarts.
+    public var activeExperimentPausedAt: Date? = nil {
+        didSet {
+            if !isDemoMode {
+                if let pausedAt = activeExperimentPausedAt {
+                    UserDefaults.standard.set(pausedAt.timeIntervalSince1970, forKey: "IBatYou.activeExperimentPausedAt")
+                } else {
+                    UserDefaults.standard.removeObject(forKey: "IBatYou.activeExperimentPausedAt")
+                }
+            }
+        }
+    }
+    /// Completed paused time windows excluded from slot A aggregation.
+    public var comparePausedIntervalsA: [DateInterval] = [] {
+        didSet {
+            if !isDemoMode {
+                Self.savePausedIntervals(comparePausedIntervalsA, forKey: "IBatYou.comparePausedIntervalsA")
+            }
+        }
+    }
+    /// Completed paused time windows excluded from slot B aggregation.
+    public var comparePausedIntervalsB: [DateInterval] = [] {
+        didSet {
+            if !isDemoMode {
+                Self.savePausedIntervals(comparePausedIntervalsB, forKey: "IBatYou.comparePausedIntervalsB")
             }
         }
     }
@@ -1093,7 +1134,14 @@ public final class MonitorViewModel {
         if tsStartB > 0 { self.compareStartB = Date(timeIntervalSince1970: tsStartB) }
         if tsEndB > 0 { self.compareEndB = Date(timeIntervalSince1970: tsEndB) }
 
-        self.activeExperimentSlot = defaults.string(forKey: "IBatYou.activeExperimentSlot")
+        let savedSlot = defaults.string(forKey: "IBatYou.activeExperimentSlot")
+        self.activeExperimentSlot = savedSlot
+        let tsPausedAt = defaults.double(forKey: "IBatYou.activeExperimentPausedAt")
+        if tsPausedAt > 0, savedSlot != nil {
+            self.activeExperimentPausedAt = Date(timeIntervalSince1970: tsPausedAt)
+        }
+        self.comparePausedIntervalsA = Self.loadPausedIntervals(forKey: "IBatYou.comparePausedIntervalsA")
+        self.comparePausedIntervalsB = Self.loadPausedIntervals(forKey: "IBatYou.comparePausedIntervalsB")
         self.didNotifyB5MinLeft = defaults.bool(forKey: "IBatYou.didNotifyB5MinLeft")
         self.didNotifyBComplete = defaults.bool(forKey: "IBatYou.didNotifyBComplete")
 
@@ -1183,9 +1231,44 @@ public final class MonitorViewModel {
         return comparePresetB.dateInterval(now: now, customStart: compareStartB, customEnd: end)
     }
 
+    public var isActiveExperimentPaused: Bool {
+        activeExperimentSlot != nil && activeExperimentPausedAt != nil
+    }
+
+    public func isSlotPaused(_ slot: String) -> Bool {
+        activeExperimentSlot == slot && activeExperimentPausedAt != nil
+    }
+
+    public func effectiveExcludedIntervals(for slot: String, now: Date = Date()) -> [(start: Double, end: Double)] {
+        let base = (slot == "A") ? comparePausedIntervalsA : comparePausedIntervalsB
+        var result = base.map { (start: $0.start.timeIntervalSince1970, end: $0.end.timeIntervalSince1970) }
+        if activeExperimentSlot == slot, let pausedAt = activeExperimentPausedAt {
+            let pStart = pausedAt.timeIntervalSince1970
+            let pEnd = max(pStart, now.timeIntervalSince1970)
+            result.append((start: pStart, end: pEnd))
+        }
+        return result
+    }
+
+    private static func savePausedIntervals(_ intervals: [DateInterval], forKey key: String) {
+        let raw: [[Double]] = intervals.map { [$0.start.timeIntervalSince1970, $0.end.timeIntervalSince1970] }
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+
+    private static func loadPausedIntervals(forKey key: String) -> [DateInterval] {
+        guard let raw = UserDefaults.standard.array(forKey: key) as? [[Double]] else { return [] }
+        return raw.compactMap { pair in
+            guard pair.count == 2, pair[1] > pair[0] else { return nil }
+            return DateInterval(
+                start: Date(timeIntervalSince1970: pair[0]),
+                end: Date(timeIntervalSince1970: pair[1])
+            )
+        }
+    }
+
     /// Summary of the currently active A/B measurement slot (`"A"` or `"B"`), if any,
     /// for compact display inside the menu bar popover (using actual running duration, not wall-clock time).
-    public var activeExperimentSummary: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?)? {
+    public var activeExperimentSummary: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?, isPaused: Bool)? {
         guard let slot = activeExperimentSlot, slot == "A" || slot == "B" else { return nil }
         let bundleID = (slot == "A") ? compareAppABundleID : compareAppBBundleID
         guard !bundleID.isEmpty else { return nil }
@@ -1204,7 +1287,7 @@ public final class MonitorViewModel {
         let targetSec: Double? = (slot == "B")
             ? (activeExperimentTargetSeconds ?? comparisonMetricsA?.activeDurationSeconds)
             : nil
-        return (slot, bundleID, appName, bundlePath, activeSec, targetSec, liveMatch?.estimatedPowerW)
+        return (slot, bundleID, appName, bundlePath, activeSec, targetSec, liveMatch?.estimatedPowerW, isActiveExperimentPaused)
     }
 
     public var fullBatteryWh: Double {
@@ -1434,22 +1517,26 @@ public final class MonitorViewModel {
                 if let slot = self.activeExperimentSlot, slot == "A" || slot == "B" {
                     let bid = (slot == "A") ? self.compareAppABundleID : self.compareAppBBundleID
                     let interval = (slot == "A") ? self.compareDateIntervalA : self.compareDateIntervalB
+                    let excluded = self.effectiveExcludedIntervals(for: slot)
                     let defInt = max(4.0, self.samplingIntervalSeconds * 2.0)
                     if let sec = await self.worker.fetchActiveExperimentDuration(
                         bundleID: bid,
                         from: interval.start,
                         to: interval.end,
-                        defaultInterval: defInt
+                        defaultInterval: defInt,
+                        excludedIntervals: excluded
                     ) {
                         self.activeExperimentDurationSeconds = sec
                     }
                     if slot == "B", !self.compareAppABundleID.isEmpty {
                         let intA = self.compareDateIntervalA
+                        let excludedA = self.effectiveExcludedIntervals(for: "A")
                         if let secA = await self.worker.fetchActiveExperimentDuration(
                             bundleID: self.compareAppABundleID,
                             from: intA.start,
                             to: intA.end,
-                            defaultInterval: defInt
+                            defaultInterval: defInt,
+                            excludedIntervals: excludedA
                         ), secA > 0 {
                             self.activeExperimentTargetSeconds = secA
                         }
@@ -1622,6 +1709,8 @@ public final class MonitorViewModel {
             }
             let intA = compareDateIntervalA
             let intB = compareDateIntervalB
+            let excludedA = effectiveExcludedIntervals(for: "A")
+            let excludedB = effectiveExcludedIntervals(for: "B")
             let infoA = comparisonAppInfo(for: compareAppABundleID)
             let infoB = comparisonAppInfo(for: compareAppBBundleID)
 
@@ -1632,7 +1721,8 @@ public final class MonitorViewModel {
                     fallbackPath: infoA?.bundlePath,
                     from: intA.start,
                     to: intA.end,
-                    defaultIntervalSeconds: 60.0
+                    defaultIntervalSeconds: 60.0,
+                    excludedIntervals: excludedA
                 )
             }
             if !compareAppBBundleID.isEmpty {
@@ -1642,11 +1732,12 @@ public final class MonitorViewModel {
                     fallbackPath: infoB?.bundlePath,
                     from: intB.start,
                     to: intB.end,
-                    defaultIntervalSeconds: 60.0
+                    defaultIntervalSeconds: 60.0,
+                    excludedIntervals: excludedB
                 )
             }
-            let sA = compareAppABundleID.isEmpty ? [] : ((try? database.fetchAppTimeSeries(bundleID: compareAppABundleID, from: intA.start, to: intA.end, maxPoints: 90)) ?? [])
-            let sB = compareAppBBundleID.isEmpty ? [] : ((try? database.fetchAppTimeSeries(bundleID: compareAppBBundleID, from: intB.start, to: intB.end, maxPoints: 90)) ?? [])
+            let sA = compareAppABundleID.isEmpty ? [] : ((try? database.fetchAppTimeSeries(bundleID: compareAppABundleID, from: intA.start, to: intA.end, maxPoints: 90, excludedIntervals: excludedA)) ?? [])
+            let sB = compareAppBBundleID.isEmpty ? [] : ((try? database.fetchAppTimeSeries(bundleID: compareAppBBundleID, from: intB.start, to: intB.end, maxPoints: 90, excludedIntervals: excludedB)) ?? [])
             comparisonOverlayPoints = TelemetryWorker.buildNormalizedOverlay(seriesA: sA, seriesB: sB)
             return
         }
@@ -1659,6 +1750,8 @@ public final class MonitorViewModel {
     private func refreshComparisonAsync() async {
         let intA = compareDateIntervalA
         let intB = compareDateIntervalB
+        let excludedA = effectiveExcludedIntervals(for: "A")
+        let excludedB = effectiveExcludedIntervals(for: "B")
         let infoA = comparisonAppInfo(for: compareAppABundleID)
         let infoB = comparisonAppInfo(for: compareAppBBundleID)
         let defaultSec = isAnyUIVisible ? max(4.0, samplingIntervalSeconds * 2) : 12.0
@@ -1666,8 +1759,10 @@ public final class MonitorViewModel {
         let res = await worker.fetchComparisonData(
             appA: (compareAppABundleID, infoA?.displayName ?? compareAppABundleID, infoA?.bundlePath),
             intervalA: intA,
+            excludedA: excludedA,
             appB: (compareAppBBundleID, infoB?.displayName ?? compareAppBBundleID, infoB?.bundlePath),
             intervalB: intB,
+            excludedB: excludedB,
             defaultIntervalSeconds: defaultSec
         )
 
@@ -1704,16 +1799,21 @@ public final class MonitorViewModel {
     /// Automatically closes the opposite slot if it was recording (perfect for switching from Browser A days to Browser B days!).
     public func startExperimentSession(slot: String) {
         let now = Date()
-        if activeExperimentSlot == "A" && slot == "B" {
-            compareEndA = now
-        } else if activeExperimentSlot == "B" && slot == "A" {
-            compareEndB = now
+        if let active = activeExperimentSlot, active != slot {
+            finalizeOpenPauseInterval(for: active, at: now)
+            if active == "A" {
+                compareEndA = max(compareStartA.addingTimeInterval(60), now)
+            } else if active == "B" {
+                compareEndB = max(compareStartB.addingTimeInterval(60), now)
+            }
         }
+        activeExperimentPausedAt = nil
 
         if slot == "A" {
             if let info = comparisonAppInfo(for: compareAppABundleID), !isTracked(bundleID: info.bundleID) {
                 addTrackedApp(bundleID: info.bundleID, displayName: info.displayName, bundlePath: info.bundlePath)
             }
+            comparePausedIntervalsA = []
             compareStartA = now
             compareEndA = now.addingTimeInterval(60)
             comparePresetA = .custom
@@ -1722,6 +1822,7 @@ public final class MonitorViewModel {
             if let info = comparisonAppInfo(for: compareAppBBundleID), !isTracked(bundleID: info.bundleID) {
                 addTrackedApp(bundleID: info.bundleID, displayName: info.displayName, bundlePath: info.bundlePath)
             }
+            comparePausedIntervalsB = []
             compareStartB = now
             compareEndB = now.addingTimeInterval(60)
             comparePresetB = .custom
@@ -1741,6 +1842,39 @@ public final class MonitorViewModel {
             requestExperimentNotificationPermission()
         }
         refreshComparisonAnalytics()
+    }
+
+    private func finalizeOpenPauseInterval(for slot: String, at end: Date) {
+        guard let pausedAt = activeExperimentPausedAt else { return }
+        if end > pausedAt {
+            let interval = DateInterval(start: pausedAt, end: end)
+            if slot == "A" {
+                comparePausedIntervalsA.append(interval)
+            } else if slot == "B" {
+                comparePausedIntervalsB.append(interval)
+            }
+        }
+        activeExperimentPausedAt = nil
+    }
+
+    public func pauseExperimentSession() {
+        guard activeExperimentSlot != nil, activeExperimentPausedAt == nil else { return }
+        activeExperimentPausedAt = Date()
+        refreshComparisonAnalytics()
+    }
+
+    public func resumeExperimentSession() {
+        guard let slot = activeExperimentSlot, activeExperimentPausedAt != nil else { return }
+        finalizeOpenPauseInterval(for: slot, at: Date())
+        refreshComparisonAnalytics()
+    }
+
+    public func togglePauseExperimentSession() {
+        if isActiveExperimentPaused {
+            resumeExperimentSession()
+        } else {
+            pauseExperimentSession()
+        }
     }
 
     private var canUseUserNotifications: Bool {
@@ -1763,7 +1897,7 @@ public final class MonitorViewModel {
     }
 
     private func checkActiveBProgressAndNotify() async {
-        guard !isDemoMode, activeExperimentSlot == "B", !compareAppBBundleID.isEmpty, !compareAppABundleID.isEmpty else { return }
+        guard !isDemoMode, activeExperimentSlot == "B", !isActiveExperimentPaused, !compareAppBBundleID.isEmpty, !compareAppABundleID.isEmpty else { return }
         let defInt = max(4.0, samplingIntervalSeconds * 2.0)
 
         let targetA: Double
@@ -1771,22 +1905,26 @@ public final class MonitorViewModel {
             targetA = cachedA
         } else {
             let intA = compareDateIntervalA
+            let excludedA = effectiveExcludedIntervals(for: "A")
             guard let fetchedA = await worker.fetchActiveExperimentDuration(
                 bundleID: compareAppABundleID,
                 from: intA.start,
                 to: intA.end,
-                defaultInterval: defInt
+                defaultInterval: defInt,
+                excludedIntervals: excludedA
             ), fetchedA > 0 else { return }
             activeExperimentTargetSeconds = fetchedA
             targetA = fetchedA
         }
 
         let intB = compareDateIntervalB
+        let excludedB = effectiveExcludedIntervals(for: "B")
         guard let activeB = await worker.fetchActiveExperimentDuration(
             bundleID: compareAppBBundleID,
             from: intB.start,
             to: intB.end,
-            defaultInterval: defInt
+            defaultInterval: defInt,
+            excludedIntervals: excludedB
         ) else { return }
 
         if isAnyUIVisible {
@@ -1828,13 +1966,14 @@ public final class MonitorViewModel {
 
     public func stopExperimentSession(slot: String) {
         let now = Date()
+        if activeExperimentSlot == slot {
+            finalizeOpenPauseInterval(for: slot, at: now)
+            activeExperimentSlot = nil
+        }
         if slot == "A" {
             compareEndA = max(compareStartA.addingTimeInterval(60), now)
         } else if slot == "B" {
             compareEndB = max(compareStartB.addingTimeInterval(60), now)
-        }
-        if activeExperimentSlot == slot {
-            activeExperimentSlot = nil
         }
         refreshComparisonAnalytics()
     }
@@ -1844,16 +1983,19 @@ public final class MonitorViewModel {
         let tmpPreset = comparePresetA
         let tmpStart = compareStartA
         let tmpEnd = compareEndA
+        let tmpPaused = comparePausedIntervalsA
 
         compareAppABundleID = compareAppBBundleID
         comparePresetA = comparePresetB
         compareStartA = compareStartB
         compareEndA = compareEndB
+        comparePausedIntervalsA = comparePausedIntervalsB
 
         compareAppBBundleID = tmpID
         comparePresetB = tmpPreset
         compareStartB = tmpStart
         compareEndB = tmpEnd
+        comparePausedIntervalsB = tmpPaused
 
         if activeExperimentSlot == "A" {
             activeExperimentSlot = "B"

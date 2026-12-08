@@ -328,7 +328,7 @@ struct MenuBarPopoverView: View {
     // MARK: - 2.5 Active A/B Measurement Banner
 
     private func activeExperimentBanner(
-        _ exp: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?)
+        _ exp: (slot: String, bundleID: String, appName: String, bundlePath: String?, activeDurationSeconds: Double?, targetDurationSeconds: Double?, livePowerW: Double?, isPaused: Bool)
     ) -> some View {
         let activeSec = exp.activeDurationSeconds ?? 0
         let activeText = activeSec > 0
@@ -336,6 +336,12 @@ struct MenuBarPopoverView: View {
             : nil
 
         let statusLine: String = {
+            if exp.isPaused {
+                if let activeText {
+                    return vm.tr("\(exp.slot) 일시중지됨 · \(activeText) (측정 제외 중)", "\(exp.slot) Paused · \(activeText) (Excluded)")
+                }
+                return vm.tr("\(exp.slot) 일시중지됨 · 이 구간은 측정 제외", "\(exp.slot) Paused · Excluded from test")
+            }
             if exp.slot == "B", let target = exp.targetDurationSeconds, target > 0 {
                 let remaining = max(0, target - activeSec)
                 if remaining <= 0 {
@@ -354,41 +360,85 @@ struct MenuBarPopoverView: View {
             return vm.tr("\(exp.slot) 측정 중", "Recording \(exp.slot)")
         }()
 
-        let isBComplete = (exp.slot == "B")
+        let isBComplete = !exp.isPaused
+            && (exp.slot == "B")
             && (exp.targetDurationSeconds ?? 0) > 0
             && (exp.targetDurationSeconds ?? 0) <= activeSec
-        let slotColor: Color = isBComplete ? AppTheme.green : ((exp.slot == "A") ? AppTheme.accent : Color.teal)
+        let slotColor: Color = exp.isPaused
+            ? Color.secondary
+            : (isBComplete ? AppTheme.green : ((exp.slot == "A") ? AppTheme.accent : Color.teal))
+        let resumeColor: Color = (exp.slot == "A") ? AppTheme.accent : Color.teal
 
-        return HStack(spacing: 9) {
-            Image(nsImage: vm.appIcon(bundleID: exp.bundleID, bundlePath: exp.bundlePath))
-                .resizable()
-                .frame(width: 22, height: 22)
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                if exp.isPaused {
+                    Image(systemName: "pause.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(slotColor)
+                } else {
                     Circle()
                         .fill(slotColor)
                         .frame(width: 6, height: 6)
-                    Text(statusLine)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(slotColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
                 }
-
-                Text(exp.appName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
+                Text(statusLine)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(slotColor)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+
+                Spacer(minLength: 4)
+
+                if !exp.isPaused, let w = exp.livePowerW {
+                    Text(String(format: "%.1f W", w))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(slotColor)
+                        .fixedSize()
+                }
             }
 
-            Spacer(minLength: 6)
+            HStack(spacing: 8) {
+                Image(nsImage: vm.appIcon(bundleID: exp.bundleID, bundlePath: exp.bundlePath))
+                    .resizable()
+                    .frame(width: 22, height: 22)
+                    .opacity(exp.isPaused ? 0.65 : 1.0)
 
-            if let w = exp.livePowerW {
-                Text(String(format: "%.1f W", w))
-                    .font(.system(size: 13.5, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(slotColor)
+                Text(exp.appName)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(exp.isPaused ? .secondary : .primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    vm.togglePauseExperimentSession()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: exp.isPaused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text(exp.isPaused ? vm.tr("재개", "Resume") : vm.tr("일시중지", "Pause"))
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(exp.isPaused ? .white : slotColor)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .fixedSize()
+                    .background(
+                        exp.isPaused
+                            ? resumeColor
+                            : slotColor.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                exp.isPaused ? Color.clear : slotColor.opacity(colorScheme == .dark ? 0.35 : 0.28),
+                                lineWidth: 0.7
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(exp.isPaused ? vm.tr("측정 재개", "Resume Session") : vm.tr("측정 일시중지", "Pause Session"))
             }
         }
         .padding(.horizontal, 11)

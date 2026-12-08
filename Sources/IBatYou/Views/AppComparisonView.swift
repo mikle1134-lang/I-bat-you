@@ -408,12 +408,34 @@ struct AppComparisonView: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if isRecordingThis {
+                    let isPausedThis = vm.isSlotPaused(slot)
+                    if isPausedThis {
+                        Button {
+                            vm.resumeExperimentSession()
+                        } label: {
+                            Label(vm.tr("재개", "Resume"), systemImage: "play.fill")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .fixedSize()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(accent)
+                    } else {
+                        Button {
+                            vm.pauseExperimentSession()
+                        } label: {
+                            Label(vm.tr("일시중지", "Pause"), systemImage: "pause.fill")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .fixedSize()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
                     Button {
                         vm.stopExperimentSession(slot: slot)
                     } label: {
-                        Label(vm.tr("측정 종료", "Stop Session"), systemImage: "stop.fill")
+                        Label(vm.tr("종료", "Stop"), systemImage: "stop.fill")
                             .font(.system(size: 12.5, weight: .semibold))
                             .fixedSize()
                     }
@@ -441,7 +463,12 @@ struct AppComparisonView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
 
-                        if slot == "B", isRecordingThis,
+                        if isRecordingThis && vm.isSlotPaused(slot) {
+                            Text(vm.tr("· 일시중지됨", "· Paused"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else if slot == "B", isRecordingThis,
                            let targetA = vm.comparisonMetricsA?.activeDurationSeconds, targetA > 0 {
                             let rem = max(0, targetA - m.activeDurationSeconds)
                             if rem <= 0 {
@@ -458,6 +485,11 @@ struct AppComparisonView: View {
                             }
                         }
                     }
+                } else if isRecordingThis && vm.isSlotPaused(slot) {
+                    Text(vm.tr("일시중지됨", "Paused"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 } else if slot == "B", isRecordingThis,
                           let targetA = vm.comparisonMetricsA?.activeDurationSeconds, targetA > 0 {
                     let remText = MetricFormatter.formatDuration(seconds: targetA, language: vm.language)

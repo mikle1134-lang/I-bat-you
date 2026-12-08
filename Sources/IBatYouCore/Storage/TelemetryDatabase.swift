@@ -587,25 +587,29 @@ public final class TelemetryDatabase: @unchecked Sendable {
         return results
     }
 
-    /// Fetches time-series samples for a single application over `[start, end]`.
+    /// Fetches time-series samples for a single application over `[start, end]`,
+    /// optionally excluding paused intervals `[(start, end)]` (Unix timestamps).
     public func fetchAppTimeSeries(
         bundleID: String,
         from start: Date,
         to end: Date,
-        maxPoints: Int = 300
+        maxPoints: Int = 300,
+        excludedIntervals: [(start: Double, end: Double)] = []
     ) throws -> [AppSample] {
         lock.lock()
         defer { lock.unlock() }
 
         let startTs = start.timeIntervalSince1970
         let endTs = end.timeIntervalSince1970
+        let excludedClause = excludedIntervalsClause(excludedIntervals)
 
         // Count rows for this app in range
-        let countStmt = try prepare("SELECT COUNT(*) FROM app_samples WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?;")
+        let countStmt = try prepare("SELECT COUNT(*) FROM app_samples WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?\(excludedClause);")
         defer { sqlite3_finalize(countStmt) }
         sqlite3_bind_text(countStmt, 1, bundleID, -1, SQLITE_TRANSIENT)
         sqlite3_bind_double(countStmt, 2, startTs)
         sqlite3_bind_double(countStmt, 3, endTs)
+        bindExcludedIntervals(excludedIntervals, to: countStmt, startingAt: 4)
         let totalCount = (sqlite3_step(countStmt) == SQLITE_ROW) ? Int(sqlite3_column_int(countStmt, 0)) : 0
 
         let sql: String
@@ -630,7 +634,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
                 SUM(estimated_energy_wh),
                 MAX(used_hw_energy)
             FROM app_samples
-            WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?
+            WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?\(excludedClause)
             GROUP BY CAST((timestamp - ?) / ? AS INTEGER)
             ORDER BY AVG(timestamp) ASC;
             """
@@ -643,7 +647,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
                 disk_read_delta, disk_write_delta, wakeups_delta,
                 energy_impact, estimated_power_w, estimated_energy_wh, used_hw_energy
             FROM app_samples
-            WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?
+            WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?\(excludedClause)
             ORDER BY timestamp ASC;
             """
         }
@@ -653,9 +657,10 @@ public final class TelemetryDatabase: @unchecked Sendable {
         sqlite3_bind_text(stmt, 1, bundleID, -1, SQLITE_TRANSIENT)
         sqlite3_bind_double(stmt, 2, startTs)
         sqlite3_bind_double(stmt, 3, endTs)
+        let nextIdx = bindExcludedIntervals(excludedIntervals, to: stmt, startingAt: 4)
         if bucketSize > 0 {
-            sqlite3_bind_double(stmt, 4, startTs)
-            sqlite3_bind_double(stmt, 5, bucketSize)
+            sqlite3_bind_double(stmt, nextIdx, startTs)
+            sqlite3_bind_double(stmt, nextIdx + 1, bucketSize)
         }
 
         var results: [AppSample] = []
@@ -883,11 +888,37 @@ public final class TelemetryDatabase: @unchecked Sendable {
         return try fetchTotalAppEnergyWhUnlocked(startTs: start.timeIntervalSince1970, endTs: end.timeIntervalSince1970)
     }
 
-    private func fetchTotalAppEnergyWhUnlocked(startTs: Double, endTs: Double) throws -> Double {
-        let stmt = try prepare("SELECT COALESCE(SUM(estimated_energy_wh), 0) FROM app_samples WHERE timestamp >= ? AND timestamp <= ?;")
+    private func excludedIntervalsClause(_ intervals: [(start: Double, end: Double)]) -> String {
+        guard !intervals.isEmpty else { return "" }
+        return String(repeating: " AND NOT (timestamp >= ? AND timestamp <= ?)", count: intervals.count)
+    }
+
+    @discardableResult
+    private func bindExcludedIntervals(
+        _ intervals: [(start: Double, end: Double)],
+        to stmt: OpaquePointer,
+        startingAt startIndex: Int32
+    ) -> Int32 {
+        var idx = startIndex
+        for interval in intervals {
+            sqlite3_bind_double(stmt, idx, interval.start)
+            sqlite3_bind_double(stmt, idx + 1, interval.end)
+            idx += 2
+        }
+        return idx
+    }
+
+    private func fetchTotalAppEnergyWhUnlocked(
+        startTs: Double,
+        endTs: Double,
+        excludedIntervals: [(start: Double, end: Double)] = []
+    ) throws -> Double {
+        let excludedClause = excludedIntervalsClause(excludedIntervals)
+        let stmt = try prepare("SELECT COALESCE(SUM(estimated_energy_wh), 0) FROM app_samples WHERE timestamp >= ? AND timestamp <= ?\(excludedClause);")
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_double(stmt, 1, startTs)
         sqlite3_bind_double(stmt, 2, endTs)
+        bindExcludedIntervals(excludedIntervals, to: stmt, startingAt: 3)
         if sqlite3_step(stmt) == SQLITE_ROW {
             return max(0.0, sqlite3_column_double(stmt, 0))
         }
@@ -922,21 +953,27 @@ public final class TelemetryDatabase: @unchecked Sendable {
 
     /// Computes comprehensive A/B comparison metrics for a single app across `[start, end]`,
     /// deriving exact active duration from `(energy_wh / power_w) * 3600` so variable foreground/background
-    /// sampling intervals never skew the duration!
+    /// sampling intervals never skew the duration! Optionally excludes paused time windows.
     public func fetchAppComparisonMetrics(
         bundleID: String,
         fallbackName: String,
         fallbackPath: String?,
         from start: Date,
         to end: Date,
-        defaultIntervalSeconds: Double = 4.0
+        defaultIntervalSeconds: Double = 4.0,
+        excludedIntervals: [(start: Double, end: Double)] = []
     ) throws -> AppComparisonMetrics {
         lock.lock()
         defer { lock.unlock() }
 
         let startTs = start.timeIntervalSince1970
         let endTs = end.timeIntervalSince1970
-        let periodAllWh = try fetchTotalAppEnergyWhUnlocked(startTs: startTs, endTs: endTs)
+        let excludedClause = excludedIntervalsClause(excludedIntervals)
+        let periodAllWh = try fetchTotalAppEnergyWhUnlocked(
+            startTs: startTs,
+            endTs: endTs,
+            excludedIntervals: excludedIntervals
+        )
 
         let sql = """
         SELECT
@@ -956,7 +993,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
             COALESCE(MAX(estimated_power_w), 0),
             COALESCE(SUM(estimated_energy_wh), 0)
         FROM app_samples
-        WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?;
+        WHERE bundle_id = ? AND timestamp >= ? AND timestamp <= ?\(excludedClause);
         """
 
         let stmt = try prepare(sql)
@@ -965,6 +1002,7 @@ public final class TelemetryDatabase: @unchecked Sendable {
         sqlite3_bind_text(stmt, 2, bundleID, -1, SQLITE_TRANSIENT)
         sqlite3_bind_double(stmt, 3, startTs)
         sqlite3_bind_double(stmt, 4, endTs)
+        bindExcludedIntervals(excludedIntervals, to: stmt, startingAt: 5)
 
         guard sqlite3_step(stmt) == SQLITE_ROW else {
             return AppComparisonMetrics(

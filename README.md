@@ -5,8 +5,8 @@
 <h1 align="center">I bat you</h1>
 
 <p align="center">
-  <b>An ultra-lightweight macOS battery and power monitor that shows which apps drain your battery — about 0.03% CPU when only the menu bar is open.</b><br/>
-  <b>어떤 앱이 맥북 배터리를 쓰는지 알려 주는 초경량 전력 모니터. 메뉴바만 켜 둔 대기 상태에서 CPU 약 0.03%.</b>
+  <b>An ultra-lightweight macOS battery and power monitor that shows which apps drain your battery — about 0.07% CPU when only the menu bar is open.</b><br/>
+  <b>어떤 앱이 맥북 배터리를 쓰는지 알려 주는 초경량 전력 모니터. 메뉴바만 켜 둔 대기 상태에서 CPU 약 0.07%.</b>
 </p>
 
 <p align="center">
@@ -46,7 +46,7 @@
 - **Dashboard** — Power and temperature charts with ranges from 15 minutes to 7 days, or a custom range.
 - **App energy inspector** — Every app and system process gets its own row, with a plain-language English or Korean description (about 150 macOS processes). Newly installed apps are auto-categorized (Browser, Built-in apps, Chat, Developer tools, System, and others); right-click a row to change the category. Helper processes are grouped as “<App>'s helper process.” Battery drop is shown as a percentage-point change (`Battery Drain -1.4%p`), with a short explanation in the tooltip.
 - **High-brightness notice** — While on battery, a banner appears at the top of the App Energy tab and the menu bar popover when built-in screen brightness is 75% or higher. It is labeled `Brightness N% · High energy use` so it is not mistaken for battery percentage.
-- **Multi-day A/B comparison** — Use app A for a few days and app B for the next few, then compare hourly battery drain (`%/hr`), period energy share, average CPU, and average memory. While a measurement is running, the popover shows a banner with elapsed time, app name, and current power. When measuring app B, remaining time (versus app A's actual duration) appears in the popover and the dashboard, and macOS notifications fire 5 minutes before B finishes and when it completes.
+- **Multi-day A/B comparison** — Use app A for a few days and app B for the next few, then compare hourly battery drain (`%/hr`), period energy share, average CPU, and average memory. While a measurement is running, the popover shows a banner with elapsed time, app name, and current power. When measuring app B, remaining time (versus app A's actual duration) appears in the popover and the dashboard, and macOS notifications fire 5 minutes before B finishes and when it completes. A running measurement can be paused and resumed with one click, using the “⏸ Pause / ▶ Resume” capsule button in the popover banner or in the Dashboard comparison view. While paused, a notice says the period is excluded, and that time is left out of active time, average power, battery drain, time remaining, and the graph.
 - **Hardware telemetry** — Reads unaveraged system wattage from `AppleSMC` (`PSTR` / `PDTR`) and battery data from IOKit.
 - **English and 한국어** — Follows the macOS language, or switch instantly in `Health & Prefs → Preferences → Language`.
 - **Menu bar, Dock, and login** — The menu bar can show Watts + %, Watts + Temp, % only, or the icon only. Optional Hide Dock icon and Launch at Login.
@@ -75,15 +75,15 @@
 
 ### Why it's light
 
-Measured on Apple Silicon with v1.3.5, on AC power, menu bar only (popover and dashboard closed):
+Measured on Apple Silicon with v1.3.6, on battery, menu bar only (popover and dashboard closed):
 
 | | |
 | --- | ---: |
-| Idle CPU | ~0.03% |
+| Idle CPU | ~0.07% |
 | Memory (initial background) | ~18 MB |
 | Wakeups | ~0.5 / s |
 | Child processes | none |
-| Background benchmark | ~0.03% CPU |
+| Background benchmark | ~0.07% CPU |
 
 Background work uses `.background` QoS (Efficiency Cores on Apple Silicon). When the popover and dashboard are closed, those views are not kept in memory. Sampling slows when the display is off or Low Power Mode is on. Telemetry is flushed to a local SQLite database in batches.
 
@@ -117,7 +117,7 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 - **대시보드** — 15분부터 7일까지, 또는 직접 고른 구간의 전력·온도 차트.
 - **앱별 전력 분석** — 모든 앱과 시스템 프로세스가 각자 한 줄로 나오고, 쉬운 한국어/영어 설명(약 150개 macOS 프로세스)이 붙습니다. 새로 설치한 앱도 자동으로 분류되며(브라우저, 기본 앱, 채팅, 개발 도구, 시스템 등), 우클릭으로 카테고리를 바꿀 수 있습니다. 앱 보조 프로세스는 “<앱>의 보조 프로세스”로 묶입니다. 배터리 감소는 퍼센트포인트(`배터리 잔량 감소 -1.4%p`)로 표시되고, 툴팁에 짧은 설명이 있습니다.
 - **화면 밝기 알림** — 배터리 사용 중 내장 화면 밝기가 75% 이상이면 앱 에너지 탭과 메뉴바 팝오버 상단에 알림이 표시됩니다. 문구는 `화면 밝기 N% · 에너지 소모 높음`이라 배터리 잔량과 헷갈리지 않습니다.
-- **다일간 앱 A/B 비교** — 며칠은 앱 A, 다음 며칠은 앱 B를 쓰면서 시간당 배터리 소모(`%/시간`), 기간 내 전력 비중, 평균 CPU, 평균 메모리를 비교합니다. 측정 중에는 팝오버 그래프 아래에 실제 실행 시간·앱 이름·현재 전력이 표시됩니다. B를 측정할 때는 A의 실제 측정 시간 대비 남은 시간이 팝오버와 대시보드에 나오고, 완료 5분 전과 완료 시 macOS 알림이 갑니다.
+- **다일간 앱 A/B 비교** — 며칠은 앱 A, 다음 며칠은 앱 B를 쓰면서 시간당 배터리 소모(`%/시간`), 기간 내 전력 비중, 평균 CPU, 평균 메모리를 비교합니다. 측정 중에는 팝오버 그래프 아래에 실제 실행 시간·앱 이름·현재 전력이 표시됩니다. B를 측정할 때는 A의 실제 측정 시간 대비 남은 시간이 팝오버와 대시보드에 나오고, 완료 5분 전과 완료 시 macOS 알림이 갑니다. 진행 중인 측정은 메뉴바 팝오버 배너의 `⏸ 일시중지 / ▶ 재개` 캡슐 버튼이나 대시보드 앱 비교 화면에서 한 번에 일시중지하고 재개할 수 있습니다. 일시중지 중에는 측정 제외 안내가 표시되고, 그 구간은 활성 시간·평균 전력·배터리 소모·남은 시간·그래프 집계에서 제외됩니다.
 - **하드웨어 센서** — `AppleSMC`(`PSTR` / `PDTR`)에서 보정하지 않은 시스템 전력과, IOKit에서 배터리 정보를 직접 읽습니다.
 - **한국어 / English** — 시스템 언어를 따르거나, `배터리 상세 & 설정 → 환경설정 → 언어`에서 바로 바꿀 수 있습니다.
 - **메뉴바, Dock, 로그인** — 메뉴바 표시는 전력+잔량, 전력+온도, 잔량만, 아이콘만 중 선택할 수 있습니다. Dock 아이콘 숨기기와 로그인 시 시작도 지원합니다.
@@ -146,15 +146,15 @@ All samples stay on your Mac in `~/Library/Application Support/IBatYou/`. The ap
 
 ### 왜 가벼운가
 
-Apple Silicon, v1.3.5, 전원 어댑터 연결 상태, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
+Apple Silicon, v1.3.6, 배터리 사용, 메뉴바만 켜 둔 상태(팝오버·대시보드 닫힘)에서 측정했습니다.
 
 | | |
 | --- | ---: |
-| 대기 CPU | 약 0.03% |
+| 대기 CPU | 약 0.07% |
 | 메모리 (초기 백그라운드) | 약 18 MB |
 | 웨이크업 | 초당 약 0.5회 |
 | 자식 프로세스 | 없음 |
-| 백그라운드 벤치마크 | CPU 약 0.03% |
+| 백그라운드 벤치마크 | CPU 약 0.07% |
 
 백그라운드 작업은 `.background` QoS(Apple Silicon에서는 효율 코어)로 돌아갑니다. 팝오버와 대시보드를 닫으면 해당 화면은 메모리에서 해제됩니다. 화면이 꺼지거나 저전력 모드일 때는 측정 주기가 느려집니다. 기록은 로컬 SQLite에 모아서 저장합니다.
 

@@ -446,4 +446,63 @@ struct IBatYouCoreTests {
         #expect(ParentAppResolver.looksLikeBundleID("com.compresso"))
         #expect(!ParentAppResolver.looksLikeBundleID("WindowServer"))
     }
+
+    @Test("Paused intervals are cleanly excluded from A/B comparison metrics and time series")
+    func comparisonExcludesPausedIntervals() throws {
+        let db = try TelemetryDatabase(path: ":memory:")
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+        var batch: [AppSample] = []
+        // 6 samples at 0m, 10m, 20m, 30m, 40m, 50m (each 10m active = 600s, 3.0W -> 0.5Wh)
+        for i in 0..<6 {
+            let ts = start.addingTimeInterval(Double(i) * 600.0)
+            batch.append(
+                AppSample(
+                    timestamp: ts,
+                    bundleID: "com.example.Ardia",
+                    appName: "Ardia",
+                    bundlePath: "/Applications/Ardia.app",
+                    processCount: 3,
+                    cpuPercent: i >= 2 && i <= 3 ? 80.0 : 10.0,
+                    cpuTimeDeltaSeconds: 60.0,
+                    memoryBytes: 500_000_000,
+                    diskReadBytesDelta: 0,
+                    diskWriteBytesDelta: 0,
+                    wakeupsDelta: 100,
+                    energyImpact: 10.0,
+                    estimatedPowerW: i >= 2 && i <= 3 ? 12.0 : 3.0,
+                    estimatedEnergyWh: i >= 2 && i <= 3 ? 2.0 : 0.5,
+                    usedHardwareEnergy: true
+                )
+            )
+        }
+        try db.insertAppSamples(batch)
+
+        let end = start.addingTimeInterval(3600.0)
+        let pauseStart = start.addingTimeInterval(1100.0).timeIntervalSince1970 // excludes i=2 (1200s) and i=3 (1800s)
+        let pauseEnd = start.addingTimeInterval(1900.0).timeIntervalSince1970
+
+        let metrics = try db.fetchAppComparisonMetrics(
+            bundleID: "com.example.Ardia",
+            fallbackName: "Ardia",
+            fallbackPath: nil,
+            from: start,
+            to: end,
+            excludedIntervals: [(start: pauseStart, end: pauseEnd)]
+        )
+        #expect(metrics.sampleCount == 4)
+        #expect(abs(metrics.activeDurationSeconds - 2400.0) < 1.0)
+        #expect(abs(metrics.avgPowerW - 3.0) < 0.01)
+        #expect(abs(metrics.totalEnergyWh - 2.0) < 0.01)
+        #expect(abs(metrics.periodAllAppsEnergyWh - 2.0) < 0.01)
+
+        let series = try db.fetchAppTimeSeries(
+            bundleID: "com.example.Ardia",
+            from: start,
+            to: end,
+            maxPoints: 90,
+            excludedIntervals: [(start: pauseStart, end: pauseEnd)]
+        )
+        #expect(series.count == 4)
+    }
 }
